@@ -142,7 +142,7 @@ lazysvn --version           # print version and exit
 | `u` | Run `svn update` (spinner; warns if conflicts are produced) |
 | `R` | Refresh all panels |
 | `?` | Show the full keybinding help |
-| `q` | Quit |
+| `q` / `Esc` | Quit (Esc only quits when no other panel-level handler claims it: it still exits path-mode log, clears an active preview search, and cancels a running spinner) |
 
 ## Vim Integration
 

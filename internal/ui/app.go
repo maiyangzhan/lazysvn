@@ -680,6 +680,30 @@ func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyCtrlU:
 		a.preview.ScrollHalfPageUp()
 		return nil
+	case tcell.KeyEscape:
+		// Esc quits — but only as a fallback. Yield to anyone with a
+		// pending Esc handler: log panel in path-mode, preview with an
+		// active search, or a non-panel primitive like the spinner
+		// modal whose own SetInputCapture wires Esc to cancel.
+		cur := a.app.GetFocus()
+		onPanel := false
+		for _, p := range a.panels {
+			if p.View() == cur {
+				onPanel = true
+				break
+			}
+		}
+		if !onPanel {
+			return event
+		}
+		if a.focused == 1 && a.log.Path() != "" {
+			return event
+		}
+		if a.focused == 2 && a.preview.SearchTerm() != "" {
+			return event
+		}
+		a.app.Stop()
+		return nil
 	}
 	switch event.Rune() {
 	case 'q':

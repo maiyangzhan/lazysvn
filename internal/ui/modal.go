@@ -227,7 +227,8 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
   u                  svn update (spinner; Esc to cancel; warns on conflicts)
   R                  refresh status + log
   ?                  show this help
-  q                  quit
+  q / Esc            quit (Esc yields to path-mode log, preview search,
+                       and the spinner first)
 
 [yellow::b]Spinner (during long svn operations)[-::-]
   Esc                cancel the running subprocess

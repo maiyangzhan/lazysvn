@@ -51,6 +51,40 @@ func TestParseStatus(t *testing.T) {
 	}
 }
 
+func TestParseStatusPropertiesAndTreeConflicts(t *testing.T) {
+	data := []byte(`<status><target path=".">
+<entry path="props.txt"><wc-status item="normal" props="modified"/></entry>
+<entry path="content-and-props.txt"><wc-status item="modified" props="modified"/></entry>
+<entry path="property-conflict.txt"><wc-status item="normal" props="conflicted"/></entry>
+<entry path="tree-conflict.txt"><wc-status item="deleted" props="none" tree-conflicted="true"/></entry>
+<entry path="tree-and-props.txt"><wc-status item="deleted" props="conflicted" tree-conflicted="true"/></entry>
+<entry path="missing.txt"><wc-status item="missing" props="none"/></entry>
+<entry path="replaced.txt"><wc-status item="replaced" props="none"/></entry>
+</target></status>`)
+
+	got, err := parseStatus(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FileEntry{
+		{Path: "props.txt", Status: PropertyModified},
+		{Path: "content-and-props.txt", Status: Modified},
+		{Path: "property-conflict.txt", Status: Conflicted},
+		{Path: "tree-conflict.txt", Status: TreeConflicted},
+		{Path: "tree-and-props.txt", Status: TreeConflicted},
+		{Path: "missing.txt", Status: Missing},
+		{Path: "replaced.txt", Status: Replaced},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d entries, want %d", len(got), len(want))
+	}
+	for i, entry := range want {
+		if got[i] != entry {
+			t.Errorf("entry %d: got %+v, want %+v", i, got[i], entry)
+		}
+	}
+}
+
 func TestParseStatusEmpty(t *testing.T) {
 	xml := []byte(`<?xml version="1.0" encoding="UTF-8"?>
 <status><target path="."></target></status>`)

@@ -4,32 +4,33 @@ A [lazygit](https://github.com/jesseduffield/lazygit)-style terminal UI for Subv
 
 Browse file status, view diffs, commit, revert, and update — all without leaving the terminal. Ships as a single static binary with zero dependencies beyond `svn` itself.
 
-![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-lightgrey)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 [![ci](https://github.com/maiyangzhan/lazysvn/actions/workflows/ci.yml/badge.svg)](https://github.com/maiyangzhan/lazysvn/actions/workflows/ci.yml)
 
 ## Features
 
-- **Three-panel layout** — file status, commit log, and diff preview side by side
+- **Adaptive layout** — Files and Log alongside Diff in wide terminals, with one full-width panel at a time in terminals narrower than 96 columns
 - **Mouse support** — click any panel to focus it, wheel to scroll. (Most terminals require Shift-click or Option-drag to copy text once mouse mode is active.) Set `LAZYSVN_NO_MOUSE=1` to disable mouse mode entirely if your terminal misbehaves.
 - **Vim-style navigation** — `j`/`k`, `g`/`G`, `Ctrl-U`/`Ctrl-D` for preview scrolling
-- **Diff search** — focus the Preview pane (`Tab` cycles Files → Log → Preview, or click it), then `/` to search the diff text; `n`/`N` jump between matches, `Esc` clears
+- **Diff navigation** — press `Enter` from Files or Log to focus Diff, move the line cursor with `j` / `k`, jump between hunks with `[c` / `]c`, or press `/` to search. Press `e` to open the cursor's working-copy line in Vim, Neovim, or vi.
 - **File operations** — commit, revert, add, delete, all with single-key shortcuts
 - **Multi-select** — `Space` to mark multiple files for batch operations
+- **Write target confirmation** — commit, revert, and delete show the target paths and recursive directory scope. Press `y` to proceed or `Esc` to cancel. File filters preserve marked targets.
 - **File filter / fuzzy find** — `/` opens an `fzf` picker over the panel and jumps the cursor to the selected entry; falls back to a substring filter when fzf isn't on `$PATH`
 - **Directory operations** — the Files panel also shows synthesized directory rows (path ends with `/`, status = worst child); marking a directory and pressing `c` / `r` / `a` / `x` / `m` operates on the whole subtree (`svn revert` / `svn resolve` get `--depth=infinity` automatically). `X` fuzzy-picks **any** path in the working copy (clean or dirty, files or dirs) for `svn rm`.
 - **Single-file log drill-down** — `L` on a file shows only its history and scopes the preview to that file's changes at each revision; `M` loads more older entries; in the Log panel, `L` opens `fzf` (when available) to fuzzy-pick any path in the working copy, including files with no pending changes
 - **Live diff preview** — auto-updates as you navigate, with syntax coloring and per-path caching
 - **Conflict resolution** — pick `mine-conflict` / `theirs-conflict` / `mine-full` / `theirs-full` from a modal when resolving
-- **In-app editor launch** — `e` opens `$EDITOR` on the current file (honors `VIM_SERVERNAME`); UI returns and refreshes automatically
+- **In-app editor launch** — `e` opens `$EDITOR` on the current file (honors `VIM_SERVERNAME`). After editing from Diff, the refreshed preview restores the previous file line or the nearest available line.
 - **Multi-line commit** — `c` for a quick one-liner, `C` to compose in `$EDITOR`
 - **Non-blocking writes** — commits, reverts, updates run in the background with a spinner, never freezing the TUI
 - **SVN update** — `u` to update with a progress indicator; warns when conflicts are produced
-- **Status grouping** — files grouped by status (Conflicted > Modified > Added > Deleted > Untracked); selection preserved by path across refresh
+- **Status summary** — the top line shows working-copy counts and the number of marks. Files reports property-only changes (`P`), missing paths (`!`), replacements (`R`), content or property conflicts (`C`), and tree conflicts (`T`).
 - **Built-in help** — `?` shows the full keybinding reference
 - **Vim integration** — optional `:LazySvn` command to launch from inside Vim
-- **Offline-friendly** — single static binary, just `scp` to your server and run
+- **Offline-friendly** — the Files panel and working-copy diffs remain usable when the repository is unavailable. Log loads independently and shows a retry hint on failure.
 
 ## Install
 
@@ -55,7 +56,7 @@ Each asset has a matching `.sha256` file for integrity verification.
 
 ### Build from source
 
-Requires Go 1.22+.
+Requires Go 1.26+.
 
 ```bash
 git clone https://github.com/maiyangzhan/lazysvn.git
@@ -77,8 +78,11 @@ lazysvn --version           # print version and exit
 
 ## Layout
 
+Use `Tab` or `Shift-Tab` to switch panels. In a narrow Vim popup, press `Enter` from Files or Log to give the selected diff the full width.
+
 ```
-┌─────── Files ────────┬──────── Preview ──────────┐
+ Files  M2  A1  0 marked  working copy
+┌─────── Files ────────┬───────── Diff ────────────┐
 │  M  src/main.go      │ --- a/src/main.go         │
 │  M  src/util.go      │ +++ b/src/main.go         │
 │  A  src/new.go       │ @@ -10,3 +10,5 @@        │
@@ -99,7 +103,8 @@ lazysvn --version           # print version and exit
 | `j` / `k` | Move cursor down / up |
 | `g` / `G` | Jump to first / last item |
 | `Ctrl-U` / `Ctrl-D` | Scroll preview half-page up / down |
-| `Tab` / `Shift-Tab` | Cycle focus: Files → Log → Preview |
+| `Tab` / `Shift-Tab` | Cycle focus: Files → Log → Diff |
+| `Enter` | Focus the selected diff from Files or Log |
 | Mouse click | Focus the clicked panel |
 | Mouse wheel | Scroll the panel under the cursor |
 
@@ -109,8 +114,8 @@ lazysvn --version           # print version and exit
 |---|---|
 | `Space` | Toggle mark on current entry (file or directory) |
 | `/` | Fuzzy-find an entry across the whole panel via `fzf` (jumps cursor to the picked entry). Falls back to a text-substring filter that narrows the panel when fzf isn't on `$PATH`. |
-| `c` | Commit marked/current entry/entries — works on directories too |
-| `C` | Commit via `$EDITOR` — multi-line message |
+| `c` | Review commit targets, then enter a one-line message |
+| `C` | Review commit targets, then compose a multi-line message in `$EDITOR` |
 | `r` | Revert marked/current entry/entries (with confirmation; recurses into directories via `--depth=infinity`) |
 | `a` | Add untracked entry/entries to version control (recurses into directories) |
 | `x` | Delete entry/entries (with confirmation) |
@@ -127,10 +132,14 @@ lazysvn --version           # print version and exit
 | `L` | Pick any path in the working copy and drill into its single-file log. When `fzf` is on `$PATH`, fzf streams candidates from `$LAZYSVN_FZF_CMD` (if set) or from the fastest available of `fd` → `fdfind` → `find` — all of which emit both files and directories. The defaults pass `--no-ignore-vcs` so an upstream `.gitignore` doesn't hide everything in an SVN WC, while `.ignore` / `.fdignore` files **are** respected. Your shell's `$FZF_DEFAULT_COMMAND` is intentionally ignored to avoid git-oriented recipes hiding your SVN files; set `$LAZYSVN_FZF_CMD` for a lazysvn-specific override. When fzf is missing, falls back to a plain text prompt. |
 | `Esc` | Exit single-file log mode (return to repo-wide log) |
 
-### Preview panel
+### Diff panel
 
 | Key | Action |
 |---|---|
+| `j` / `k`, `↑` / `↓` | Move the line cursor |
+| `g` / `G` | Jump to the first / last diff line |
+| `[c` / `]c` | Jump to the previous / next hunk |
+| `e` | Open the cursor's exact working-copy line in Vim, Neovim, or vi. Added and context lines have a destination. Deleted lines, diff headers, and revision previews show a notice. |
 | `/` | Search the diff (case-insensitive substring). Matches are highlighted; the first one is scrolled into view. |
 | `n` / `N` | Jump to next / previous match |
 | `Esc` | Clear the active search |
@@ -146,7 +155,7 @@ lazysvn --version           # print version and exit
 
 ## Vim Integration
 
-An optional Vim plugin lets you launch lazysvn in a terminal buffer without leaving your editor.
+An optional plugin lets you launch lazysvn in a terminal buffer from Vim or Neovim.
 
 ### Install the plugin
 
@@ -159,20 +168,21 @@ Plug 'maiyangzhan/lazysvn', { 'rtp': 'vim-plugin' }
 Or manually:
 
 ```bash
-cp -r vim-plugin/* ~/.vim/
+mkdir -p ~/.vim
+cp -r vim-plugin/plugin vim-plugin/autoload ~/.vim/
 ```
 
 ### Usage
 
-- `:LazySvn` or `<Leader>s` to open
-- Uses a floating popup on Vim 8.2+, falls back to a new tab on older versions
-- Automatically closes when lazysvn exits
+- Run `:LazySvn` or press `<Leader>s` if that key is free. Bind `<Plug>LazySvn` to choose your own shortcut.
+- Opens the SVN working copy of the current file, falling back to the working copy containing Vim's current directory. Vim's working directory stays unchanged. Pass an explicit `--cwd` in `g:lazysvn_cmd` to choose a different directory.
+- Uses a terminal popup in Vim when available and a terminal tab in Neovim or Vim without popups. The terminal closes after a successful exit. If startup fails, the plugin keeps the error visible.
 
 ### Configuration
 
 | Variable | Default | Description |
 |---|---|---|
-| `g:lazysvn_cmd` | `"lazysvn"` | Path to the lazysvn binary |
+| `g:lazysvn_cmd` | `"lazysvn"` | Path to the lazysvn binary or a list of arguments such as `['lazysvn', '--log-limit', '100']` |
 | `g:lazysvn_no_default_mapping` | (unset) | Set to `1` to disable the `<Leader>s` mapping |
 | `g:lazysvn_vim_remote` | (unset) | Set to `1` to propagate `v:servername` so lazysvn's `C` / `e` open files in the parent vim via `--remote-wait-silent`. Requires a vim built with `+clientserver`. Off by default because of portability issues (minimal vim, Neovim, user autocmds); when off, `C`/`e` suspend lazysvn and run `$EDITOR` in the same terminal. |
 
@@ -187,7 +197,7 @@ Every `svn` subprocess (start, finish, duration, exit status, stderr tail on err
 ## Requirements
 
 - **Runtime:** `svn` command-line client on `$PATH`
-- **Build:** Go 1.22+
+- **Build:** Go 1.26+
 - **Platform:** Linux (x86_64, arm64) and macOS (Intel, Apple Silicon); prebuilt binaries provided for all four
 
 ## License

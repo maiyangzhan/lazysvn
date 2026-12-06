@@ -8,6 +8,7 @@ endif
 command! LazySvn call lazysvn#open()
 
 nnoremap <silent> <Plug>LazySvn :LazySvn<CR>
-if !hasmapto('<Plug>LazySvn') && !exists('g:lazysvn_no_default_mapping')
+if !hasmapto('<Plug>LazySvn', 'n') && !exists('g:lazysvn_no_default_mapping')
+      \ && empty(mapcheck('<Leader>s', 'n'))
   nmap <silent> <Leader>s <Plug>LazySvn
 endif

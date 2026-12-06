@@ -2,22 +2,74 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
-func Confirm(app *tview.Application, root tview.Primitive, message string, onDone func(yes bool)) {
-	modal := tview.NewModal().
-		SetText(message).
-		AddButtons([]string{"Yes", "No"}).
-		SetDoneFunc(func(_ int, label string) {
-			app.SetRoot(root, true)
-			onDone(label == "Yes")
-		})
-	modal.SetBackgroundColor(tcell.ColorDarkSlateGray)
-	app.SetRoot(modal, true)
+// ConfirmTargets shows the paths for a write operation. Only y confirms it.
+func ConfirmTargets(app *tview.Application, root tview.Primitive, action, cwd string, paths []string, onDone func(bool)) {
+	var content strings.Builder
+	content.WriteString("Directories include their subtrees.\n")
+	for _, path := range paths {
+		content.WriteString(strconv.Quote(path))
+		if isDirectoryTarget(cwd, path) {
+			content.WriteString(" (recursive)")
+		}
+		content.WriteByte('\n')
+	}
+	content.WriteString("\nWorking copy " + strconv.Quote(cwd))
+	targets := tview.NewTextView().
+		SetScrollable(true).
+		SetWrap(true).
+		SetWordWrap(false).
+		SetText(content.String())
+	targets.SetBackgroundColor(tcell.ColorDarkSlateGray)
+	hint := tview.NewTextView().
+		SetTextAlign(tview.AlignCenter).
+		SetText("y Yes  Esc Cancel")
+	hint.SetBackgroundColor(tcell.ColorDarkSlateGray)
+	frame := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(targets, 0, 1, true).
+		AddItem(hint, 1, 0, false)
+	frame.SetBorder(true)
+	frame.SetTitle(fmt.Sprintf(" %s %d target(s) ", action, len(paths)))
+	frame.SetTitleColor(tcell.ColorYellow)
+	frame.SetBorderColor(tcell.ColorYellow)
+	frame.SetBackgroundColor(tcell.ColorDarkSlateGray)
+
+	close := func(confirmed bool) {
+		app.SetRoot(root, true)
+		onDone(confirmed)
+	}
+	targets.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		switch {
+		case event.Key() == tcell.KeyEscape:
+			close(false)
+			return nil
+		case event.Key() == tcell.KeyRune && event.Rune() == 'y' && event.Modifiers() == tcell.ModNone:
+			close(true)
+			return nil
+		}
+		return event
+	})
+	app.SetRoot(newCenteredModal(frame, 72, min(20, max(10, len(paths)+7))), true)
+	app.SetFocus(targets)
+}
+
+func isDirectoryTarget(cwd, target string) bool {
+	if strings.HasSuffix(target, "/") {
+		return true
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	info, err := os.Lstat(target)
+	return err == nil && info.IsDir()
 }
 
 // ShowSpinner displays a modal that blocks user input until the returned
@@ -70,20 +122,36 @@ func ResolvePrompt(app *tview.Application, root tview.Primitive, count int, onDo
 		"theirs-full",
 		"",
 	}
-	text := fmt.Sprintf("Resolve %d file(s) — pick strategy:", count)
-	modal := tview.NewModal().
-		SetText(text).
-		AddButtons(labels).
-		SetDoneFunc(func(idx int, _ string) {
-			app.SetRoot(root, true)
-			if idx < 0 || idx >= len(modes) {
-				onDone("")
-				return
-			}
-			onDone(modes[idx])
-		})
-	modal.SetBackgroundColor(tcell.ColorDarkSlateGray)
-	app.SetRoot(modal, true)
+	close := func(mode string) {
+		app.SetRoot(root, true)
+		onDone(mode)
+	}
+	list := tview.NewList().ShowSecondaryText(false).SetHighlightFullLine(true)
+	list.SetBorder(true)
+	list.SetTitle(fmt.Sprintf(" Resolve %d target(s) ", count))
+	list.SetTitleColor(tcell.ColorAqua)
+	list.SetBorderColor(tcell.ColorAqua)
+	list.SetBackgroundColor(tcell.ColorDarkSlateGray)
+	for _, label := range labels {
+		list.AddItem(label, "", 0, nil)
+	}
+	list.SetSelectedFunc(func(idx int, _, _ string, _ rune) {
+		close(modes[idx])
+	})
+	list.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyEscape {
+			close("")
+			return nil
+		}
+		switch event.Rune() {
+		case 'j':
+			return tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone)
+		case 'k':
+			return tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone)
+		}
+		return event
+	})
+	app.SetRoot(newCenteredModal(list, 36, len(labels)+2), true)
 }
 
 func CommitPrompt(app *tview.Application, root tview.Primitive, onDone func(msg string, cancelled bool)) {
@@ -108,14 +176,7 @@ func CommitPrompt(app *tview.Application, root tview.Primitive, onDone func(msg 
 	frame.SetTitleColor(tcell.ColorYellow)
 	frame.SetBorderColor(tcell.ColorBlue)
 
-	wrapper := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
-			AddItem(nil, 0, 1, false).
-			AddItem(frame, 60, 0, true).
-			AddItem(nil, 0, 1, false),
-			6, 0, true).
-		AddItem(nil, 0, 1, false)
+	wrapper := newCenteredModal(frame, 60, 6)
 
 	input.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {
@@ -160,14 +221,7 @@ func PathPrompt(app *tview.Application, root tview.Primitive, initial string, on
 	frame.SetTitleColor(tcell.ColorYellow)
 	frame.SetBorderColor(tcell.ColorBlue)
 
-	wrapper := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
-			AddItem(nil, 0, 1, false).
-			AddItem(frame, 60, 0, true).
-			AddItem(nil, 0, 1, false),
-			6, 0, true).
-		AddItem(nil, 0, 1, false)
+	wrapper := newCenteredModal(frame, 60, 6)
 
 	input.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {
@@ -193,15 +247,18 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
   j / k              move cursor down / up
   g / G              jump to first / last item
   Ctrl-U / Ctrl-D    scroll preview half-page up / down
-  Tab / Shift-Tab    cycle focus: Files → Log → Preview
+  Tab / Shift-Tab    cycle Files → Log → Diff
+  Enter              show diff from Files or Log
   Mouse              click to focus a panel; wheel to scroll
 
 [yellow::b]Files panel[-::-]
   Space              toggle mark on current file
+  P / ! / R          property-only change / missing / replaced
+  C / T              content or property conflict / tree conflict
   /                  fuzzy-find a file (fzf if available; jumps cursor)
                        fallback: text filter that narrows the panel
-  c                  commit (single-line prompt)
-  C                  commit via $EDITOR (multi-line)
+  c                  review commit targets, then enter a one-line message
+  C                  review commit targets, then compose in $EDITOR
   r                  revert (with confirmation)
   a                  add untracked to version control
   x                  delete (with confirmation)
@@ -210,6 +267,7 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
   e                  open current file in $EDITOR
   m                  resolve conflict(s): mine / theirs / mark
   L                  single-file log for current item (toggle)
+  y / Esc            confirm / cancel a write-target review
 
 [yellow::b]Log panel[-::-]
   M                  load more older entries
@@ -218,7 +276,11 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
                         otherwise a text prompt)
   Esc                exit single-file log mode
 
-[yellow::b]Preview panel[-::-]
+[yellow::b]Diff panel[-::-]
+  j / k, Up / Down   move the line cursor
+  g / G              go to the first / last diff line
+  [c / ]c            jump to previous / next hunk
+  e                  open the cursor's working-copy line in Vim
   /                  search the diff (case-insensitive substring)
   n / N              jump to next / previous match
   Esc                clear active search
@@ -239,7 +301,7 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
 	tv := tview.NewTextView()
 	tv.SetDynamicColors(true)
 	tv.SetScrollable(true)
-	tv.SetWrap(false)
+	tv.SetWrap(true)
 	tv.SetText(content)
 	tv.SetBackgroundColor(tcell.ColorDarkSlateGray)
 	tv.SetBorder(true)
@@ -262,14 +324,7 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
 		return event
 	})
 
-	wrapper := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
-			AddItem(nil, 0, 1, false).
-			AddItem(tv, 64, 0, true).
-			AddItem(nil, 0, 1, false),
-			28, 0, true).
-		AddItem(nil, 0, 1, false)
+	wrapper := newCenteredModal(tv, 64, 28)
 
 	app.SetRoot(wrapper, true)
 	app.SetFocus(tv)
@@ -301,14 +356,7 @@ func FilterPrompt(app *tview.Application, root tview.Primitive, initial string, 
 	frame.SetTitleColor(tcell.ColorYellow)
 	frame.SetBorderColor(tcell.ColorBlue)
 
-	wrapper := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
-			AddItem(nil, 0, 1, false).
-			AddItem(frame, 60, 0, true).
-			AddItem(nil, 0, 1, false),
-			6, 0, true).
-		AddItem(nil, 0, 1, false)
+	wrapper := newCenteredModal(frame, 60, 6)
 
 	input.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {
@@ -326,7 +374,6 @@ func FilterPrompt(app *tview.Application, root tview.Primitive, initial string, 
 	app.SetRoot(wrapper, true)
 	app.SetFocus(input)
 }
-
 
 // SearchPrompt asks for a substring to search within the Preview panel.
 // Empty pattern means clear search. onDone receives the trimmed pattern
@@ -354,14 +401,7 @@ func SearchPrompt(app *tview.Application, root tview.Primitive, initial string, 
 	frame.SetTitleColor(tcell.ColorYellow)
 	frame.SetBorderColor(tcell.ColorBlue)
 
-	wrapper := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(nil, 0, 1, false).
-		AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
-			AddItem(nil, 0, 1, false).
-			AddItem(frame, 60, 0, true).
-			AddItem(nil, 0, 1, false),
-			6, 0, true).
-		AddItem(nil, 0, 1, false)
+	wrapper := newCenteredModal(frame, 60, 6)
 
 	input.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {

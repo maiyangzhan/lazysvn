@@ -57,11 +57,7 @@ func (c *Client) Log(ctx context.Context, limit int) ([]LogEntry, error) {
 	// would miss those commits. We use HEAD:0 rather than HEAD:1 so
 	// that an empty (just-created) repository where HEAD=r0 returns
 	// an empty log instead of "E160006: No such revision 1".
-	out, err := c.run(ctx, "log", "--xml", "--limit", strconv.Itoa(limit), "-r", "HEAD:0")
-	if err != nil {
-		return nil, err
-	}
-	return parseLog(out)
+	return c.logRange(ctx, "HEAD:0", limit)
 }
 
 // LogBefore returns up to `limit` entries strictly older than `before`.
@@ -70,21 +66,12 @@ func (c *Client) LogBefore(ctx context.Context, before int64, limit int) ([]LogE
 	if before <= 1 {
 		return nil, nil
 	}
-	out, err := c.run(ctx, "log", "--xml", "--limit", strconv.Itoa(limit),
-		"-r", strconv.FormatInt(before-1, 10)+":0")
-	if err != nil {
-		return nil, err
-	}
-	return parseLog(out)
+	return c.logRange(ctx, strconv.FormatInt(before-1, 10)+":0", limit)
 }
 
 // LogPath returns up to `limit` entries that touched `path`, newest first.
 func (c *Client) LogPath(ctx context.Context, path string, limit int) ([]LogEntry, error) {
-	out, err := c.run(ctx, "log", "--xml", "--limit", strconv.Itoa(limit), "-r", "HEAD:0", path)
-	if err != nil {
-		return nil, err
-	}
-	return parseLog(out)
+	return c.logRange(ctx, "HEAD:0", limit, path)
 }
 
 // LogPathBefore is the path-filtered equivalent of LogBefore.
@@ -92,8 +79,11 @@ func (c *Client) LogPathBefore(ctx context.Context, path string, before int64, l
 	if before <= 1 {
 		return nil, nil
 	}
-	out, err := c.run(ctx, "log", "--xml", "--limit", strconv.Itoa(limit),
-		"-r", strconv.FormatInt(before-1, 10)+":0", path)
+	return c.logRange(ctx, strconv.FormatInt(before-1, 10)+":0", limit, path)
+}
+
+func (c *Client) logRange(ctx context.Context, revisions string, limit int, paths ...string) ([]LogEntry, error) {
+	out, err := c.runTargets(ctx, []string{"log", "--xml", "--limit", strconv.Itoa(limit), "-r", revisions}, paths...)
 	if err != nil {
 		return nil, err
 	}

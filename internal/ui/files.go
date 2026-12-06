@@ -3,7 +3,7 @@ package ui
 import (
 	"fmt"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -13,13 +13,14 @@ import (
 )
 
 type FilesPanel struct {
-	list     *tview.List
-	all      []svn.FileEntry // full sorted list
-	entries  []svn.FileEntry // filtered view actually displayed
-	filter   string          // lowercase substring, empty = no filter
-	marks    map[string]bool
-	OnSelect func(entry svn.FileEntry)
-	OnAction func(key rune)
+	list         *tview.List
+	all          []svn.FileEntry // full sorted list
+	entries      []svn.FileEntry // filtered view actually displayed
+	filter       string          // lowercase substring, empty = no filter
+	marks        map[string]bool
+	statusCounts map[svn.Status]int
+	OnSelect     func(entry svn.FileEntry)
+	OnAction     func(key rune)
 }
 
 func NewFilesPanel() *FilesPanel {
@@ -29,7 +30,8 @@ func NewFilesPanel() *FilesPanel {
 	l.SetHighlightFullLine(true)
 	l.SetBorder(true)
 	l.SetTitle(" Files ")
-	l.SetTitleColor(tcell.ColorWhite)
+	l.SetTitleColor(tcell.ColorSilver)
+	l.SetBorderColor(tcell.ColorGray)
 	l.SetChangedFunc(func(index int, _, _ string, _ rune) {
 		if p.OnSelect != nil && index >= 0 && index < len(p.entries) {
 			p.OnSelect(p.entries[index])
@@ -93,29 +95,44 @@ func (p *FilesPanel) ToggleMark() {
 }
 
 func (p *FilesPanel) ClearMarks() {
+	if len(p.marks) == 0 {
+		return
+	}
+	marks := p.marks
 	p.marks = map[string]bool{}
-	for i := range p.entries {
-		p.renderItem(i)
+	for i, entry := range p.entries {
+		if marks[entry.Path] {
+			p.renderItem(i)
+		}
 	}
 }
 
 func (p *FilesPanel) HasMarks() bool {
-	return len(p.marks) > 0
+	return p.MarkCount() > 0
 }
 
-// MarkedOrCurrent returns marked entries (if any), else the current one.
-// Only visible (filter-matching) entries are considered.
+// MarkCount includes marks on entries hidden by the filter.
+func (p *FilesPanel) MarkCount() int {
+	return len(p.marks)
+}
+
+// StatusCounts returns the counts from the last SVN status, including entries
+// hidden by the filter and excluding synthesized directories. Treat it as read-only.
+func (p *FilesPanel) StatusCounts() map[svn.Status]int {
+	return p.statusCounts
+}
+
+// MarkedOrCurrent returns all marked entries in panel order, including entries
+// hidden by the filter. With no marks it returns the current entry.
 func (p *FilesPanel) MarkedOrCurrent() []svn.FileEntry {
 	if len(p.marks) > 0 {
 		var result []svn.FileEntry
-		for _, e := range p.entries {
+		for _, e := range p.all {
 			if p.marks[e.Path] {
 				result = append(result, e)
 			}
 		}
-		if len(result) > 0 {
-			return result
-		}
+		return result
 	}
 	if e := p.SelectedEntry(); e != nil {
 		return []svn.FileEntry{*e}
@@ -124,31 +141,33 @@ func (p *FilesPanel) MarkedOrCurrent() []svn.FileEntry {
 }
 
 func (p *FilesPanel) SetEntries(entries []svn.FileEntry) {
+	p.statusCounts = make(map[svn.Status]int)
+	for _, entry := range entries {
+		p.statusCounts[entry.Status]++
+	}
 	entries = withSynthesizedDirs(entries)
-	sort.Slice(entries, func(i, j int) bool {
-		oi, oj := statusOrder(entries[i].Status), statusOrder(entries[j].Status)
-		if oi != oj {
-			return oi < oj
+	slices.SortFunc(entries, func(a, b svn.FileEntry) int {
+		if order := statusOrder(a.Status) - statusOrder(b.Status); order != 0 {
+			return order
 		}
-		return entries[i].Path < entries[j].Path
+		return strings.Compare(a.Path, b.Path)
 	})
 	p.all = entries
-	// prune marks for entries that no longer exist
-	valid := map[string]bool{}
-	for _, e := range entries {
-		valid[e.Path] = true
-	}
-	for pth := range p.marks {
-		if !valid[pth] {
-			delete(p.marks, pth)
+	if len(p.marks) > 0 {
+		// Keep marks for entries that still exist, including hidden ones.
+		marks := make(map[string]bool, len(p.marks))
+		for _, entry := range entries {
+			if p.marks[entry.Path] {
+				marks[entry.Path] = true
+			}
 		}
+		p.marks = marks
 	}
 	p.render()
 }
 
 // withSynthesizedDirs adds a row per ancestor directory of every file
-// entry, with the directory's status set to the worst of its children
-// (Conflicted > Modified > Added > Deleted > Untracked). Synthesized
+// entry, with the directory's status set to its highest-priority child. Synthesized
 // dir paths end in "/" to distinguish them and to sort just before
 // their children. Lets the user mark a directory and run commit /
 // revert / etc. on the whole subtree.
@@ -159,13 +178,13 @@ func withSynthesizedDirs(files []svn.FileEntry) []svn.FileEntry {
 		if strings.HasSuffix(f.Path, "/") {
 			continue
 		}
-		dir := path.Dir(f.Path)
-		for dir != "." && dir != "/" && dir != "" {
-			cur, ok := worst[dir]
-			if !ok || statusOrder(f.Status) < statusOrder(cur) {
-				worst[dir] = f.Status
+		order := statusOrder(f.Status)
+		for dir := path.Dir(f.Path); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
+			if cur, ok := worst[dir]; ok && statusOrder(cur) <= order {
+				// This status or a worse one already reached every ancestor.
+				break
 			}
-			dir = path.Dir(dir)
+			worst[dir] = f.Status
 		}
 	}
 	out := make([]svn.FileEntry, 0, len(files)+len(worst))
@@ -235,9 +254,9 @@ func (p *FilesPanel) formatLabel(e svn.FileEntry) string {
 		// Synthesized directory row — color the path blue so the user
 		// can tell it from a regular file at a glance. Status letter is
 		// the worst of the directory's children.
-		return fmt.Sprintf("%s [%s]%s[-]  [blue]%s[-]", mark, statusColor(e.Status), statusLetter(e.Status), e.Path)
+		return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  [blue]" + e.Path + "[-]"
 	}
-	return fmt.Sprintf("%s [%s]%s[-]  %s", mark, statusColor(e.Status), statusLetter(e.Status), e.Path)
+	return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  " + e.Path
 }
 
 func (p *FilesPanel) renderItem(idx int) {
@@ -281,11 +300,13 @@ func (p *FilesPanel) JumpToPath(target string) {
 }
 
 func (p *FilesPanel) Focus() {
-	p.list.SetBorderColor(tcell.ColorBlue)
+	p.list.SetBorderColor(tcell.ColorAqua)
+	p.list.SetTitleColor(tcell.ColorAqua)
 }
 
 func (p *FilesPanel) Blur() {
-	p.list.SetBorderColor(tcell.ColorWhite)
+	p.list.SetBorderColor(tcell.ColorGray)
+	p.list.SetTitleColor(tcell.ColorSilver)
 }
 
 func statusLetter(s svn.Status) string {
@@ -300,6 +321,14 @@ func statusLetter(s svn.Status) string {
 		return "?"
 	case svn.Conflicted:
 		return "C"
+	case svn.PropertyModified:
+		return "P"
+	case svn.Missing:
+		return "!"
+	case svn.Replaced:
+		return "R"
+	case svn.TreeConflicted:
+		return "T"
 	default:
 		return " "
 	}
@@ -307,16 +336,14 @@ func statusLetter(s svn.Status) string {
 
 func statusColor(s svn.Status) string {
 	switch s {
-	case svn.Modified:
+	case svn.Modified, svn.PropertyModified, svn.Replaced:
 		return "yellow"
 	case svn.Added:
 		return "green"
-	case svn.Deleted:
+	case svn.Deleted, svn.Conflicted, svn.Missing, svn.TreeConflicted:
 		return "red"
 	case svn.Untracked:
 		return "grey"
-	case svn.Conflicted:
-		return "red"
 	default:
 		return "white"
 	}
@@ -324,17 +351,25 @@ func statusColor(s svn.Status) string {
 
 func statusOrder(s svn.Status) int {
 	switch s {
-	case svn.Conflicted:
+	case svn.TreeConflicted:
 		return 0
-	case svn.Modified:
+	case svn.Conflicted:
 		return 1
-	case svn.Added:
+	case svn.Missing:
 		return 2
-	case svn.Deleted:
+	case svn.Modified:
 		return 3
-	case svn.Untracked:
+	case svn.PropertyModified:
 		return 4
-	default:
+	case svn.Replaced:
 		return 5
+	case svn.Added:
+		return 6
+	case svn.Deleted:
+		return 7
+	case svn.Untracked:
+		return 8
+	default:
+		return 9
 	}
 }

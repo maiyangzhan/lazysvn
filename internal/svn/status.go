@@ -1,6 +1,7 @@
 package svn
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -15,6 +16,10 @@ const (
 	Deleted
 	Untracked
 	Conflicted
+	PropertyModified
+	Missing
+	Replaced
+	TreeConflicted
 )
 
 type FileEntry struct {
@@ -27,7 +32,9 @@ type xmlStatus struct {
 		Entries []struct {
 			Path     string `xml:"path,attr"`
 			WCStatus struct {
-				Item string `xml:"item,attr"`
+				Item           string `xml:"item,attr"`
+				Props          string `xml:"props,attr"`
+				TreeConflicted bool   `xml:"tree-conflicted,attr"`
 			} `xml:"wc-status"`
 		} `xml:"entry"`
 	} `xml:"target"`
@@ -40,12 +47,21 @@ func parseStatus(data []byte) ([]FileEntry, error) {
 	}
 	out := make([]FileEntry, 0, len(root.Target.Entries))
 	for _, e := range root.Target.Entries {
-		out = append(out, FileEntry{Path: e.Path, Status: mapStatus(e.WCStatus.Item)})
+		status := e.WCStatus
+		out = append(out, FileEntry{Path: e.Path, Status: mapStatus(status.Item, status.Props, status.TreeConflicted)})
 	}
 	return out, nil
 }
 
-func mapStatus(item string) Status {
+func mapStatus(item, props string, treeConflicted bool) Status {
+	switch {
+	case treeConflicted:
+		return TreeConflicted
+	case item == "conflicted" || props == "conflicted":
+		return Conflicted
+	case item == "normal" && props == "modified":
+		return PropertyModified
+	}
 	switch item {
 	case "modified":
 		return Modified
@@ -55,16 +71,26 @@ func mapStatus(item string) Status {
 		return Deleted
 	case "unversioned":
 		return Untracked
-	case "conflicted":
-		return Conflicted
+	case "missing":
+		return Missing
+	case "replaced":
+		return Replaced
 	}
 	return Unknown
 }
 
 func (c *Client) Status(ctx context.Context) ([]FileEntry, error) {
-	out, err := c.run(ctx, "status", "--xml")
+	out, stderr, err := c.runOutput(ctx, "status", "--xml")
 	if err != nil {
 		return nil, err
+	}
+	// SVN can report W155007 and return success, even outside a working
+	// copy. A broken external may produce the same warning, so check the
+	// current directory rather than treating the warning alone as fatal.
+	if bytes.Contains(stderr, []byte("W155007:")) {
+		if _, err := c.run(ctx, "info", "--xml", "--", "."); err != nil {
+			return nil, fmt.Errorf("check SVN working copy %q: %w", c.cwd, err)
+		}
 	}
 	return parseStatus(out)
 }

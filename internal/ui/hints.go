@@ -83,7 +83,7 @@ func (h *HintBar) ShowInfo(msg string) {
 func (h *HintBar) renderHints(hints []Hint) {
 	var parts []string
 	for _, hint := range hints {
-		parts = append(parts, fmt.Sprintf("[yellow]%s[white]: %s", hint.Key, hint.Label))
+		parts = append(parts, fmt.Sprintf("[yellow]%s[-] %s", tview.Escape(hint.Key), tview.Escape(hint.Label)))
 	}
 	h.view.SetText(" " + strings.Join(parts, "  "))
 }

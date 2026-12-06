@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/rivo/tview"
@@ -26,9 +29,19 @@ import (
 // the same terminal. It works everywhere at the cost of opening a nested
 // editor when lazysvn itself is running inside a vim terminal popup.
 func Launch(app *tview.Application, path string) error {
+	return LaunchAt(app, path, 0)
+}
+
+// LaunchAt opens path and starts on line for Vim-compatible editors. For line
+// zero or editors without the +number convention, it opens the file normally.
+func LaunchAt(app *tview.Application, path string, line int) error {
+	if strings.HasPrefix(path, "-") || strings.HasPrefix(path, "+") {
+		path = "." + string(filepath.Separator) + path
+	}
 	if servername := os.Getenv("VIM_SERVERNAME"); servername != "" {
 		logfile.Append(fmt.Sprintf("editor: trying vim --servername %q --remote-wait-silent %s", servername, path))
-		cmd := exec.Command("vim", "--servername", servername, "--remote-wait-silent", path)
+		args := fileArgs([]string{"--servername", servername, "--remote-wait-silent"}, path, line)
+		cmd := exec.Command("vim", args...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err == nil {
@@ -39,25 +52,45 @@ func Launch(app *tview.Application, path string) error {
 		}
 	}
 
-	editorCmd := os.Getenv("EDITOR")
-	if editorCmd == "" {
-		editorCmd = "vi"
-	}
-	logfile.Append(fmt.Sprintf("editor: launching %s %s (suspended tview)", editorCmd, path))
+	command := editorCommand(os.Getenv("EDITOR"), path, line)
+	logfile.Append(fmt.Sprintf("editor: launching %q (suspended tview)", command))
 
 	var cmdErr error
 	app.Suspend(func() {
-		parts := strings.Fields(editorCmd)
-		cmd := exec.Command(parts[0], append(parts[1:], path)...)
+		cmd := exec.Command(command[0], command[1:]...)
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmdErr = cmd.Run()
 	})
 	if cmdErr != nil {
-		logfile.Append(fmt.Sprintf("editor: %s exited with %v", editorCmd, cmdErr))
+		logfile.Append(fmt.Sprintf("editor: %s exited with %v", command[0], cmdErr))
 	}
 	return cmdErr
+}
+
+func editorCommand(editor, path string, line int) []string {
+	command := strings.Fields(editor)
+	if len(command) == 0 {
+		command = []string{"vi"}
+	}
+	switch filepath.Base(command[0]) {
+	case "vim", "nvim", "vi", "gvim":
+	default:
+		line = 0
+	}
+	return fileArgs(command, path, line)
+}
+
+func fileArgs(args []string, path string, line int) []string {
+	if line > 0 {
+		index := slices.Index(args, "--")
+		if index < 0 {
+			index = len(args)
+		}
+		args = slices.Insert(args, index, "+"+strconv.Itoa(line))
+	}
+	return append(args, path)
 }
 
 // ForCommit opens a temp file in the editor and returns the trimmed

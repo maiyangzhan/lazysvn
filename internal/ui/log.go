@@ -9,10 +9,19 @@ import (
 	"github.com/maiyangzhan/lazysvn/internal/svn"
 )
 
+type logState uint8
+
+const (
+	logReady logState = iota
+	logLoading
+	logUnavailable
+)
+
 type LogPanel struct {
 	list         *tview.List
 	entries      []svn.LogEntry
 	path         string // non-empty = path-filter mode ("single-file log")
+	state        logState
 	OnSelect     func(entry svn.LogEntry)
 	OnLoadMore   func()
 	OnTogglePath func()
@@ -26,7 +35,8 @@ func NewLogPanel() *LogPanel {
 	l.SetHighlightFullLine(true)
 	l.SetBorder(true)
 	l.SetTitle(" Log ")
-	l.SetTitleColor(tcell.ColorWhite)
+	l.SetTitleColor(tcell.ColorSilver)
+	l.SetBorderColor(tcell.ColorGray)
 	l.SetChangedFunc(func(index int, _, _ string, _ rune) {
 		if p.OnSelect != nil && index >= 0 && index < len(p.entries) {
 			p.OnSelect(p.entries[index])
@@ -118,11 +128,22 @@ func (p *LogPanel) SetPathMode(path string) {
 	p.path = path
 	p.entries = nil
 	p.list.Clear()
-	if path == "" {
-		p.list.SetTitle(" Log ")
-	} else {
-		p.list.SetTitle(" Log: " + path + " ")
+	p.setState(logReady)
+}
+
+func (p *LogPanel) setState(state logState) {
+	p.state = state
+	title := " Log"
+	switch state {
+	case logLoading:
+		title += " (loading…)"
+	case logUnavailable:
+		title += " unavailable · R retry"
 	}
+	if p.path != "" {
+		title += " · " + tview.Escape(p.path)
+	}
+	p.list.SetTitle(title + " ")
 }
 
 func formatLogEntry(e svn.LogEntry) string {
@@ -143,9 +164,11 @@ func (p *LogPanel) SelectedEntry() *svn.LogEntry {
 }
 
 func (p *LogPanel) Focus() {
-	p.list.SetBorderColor(tcell.ColorBlue)
+	p.list.SetBorderColor(tcell.ColorAqua)
+	p.list.SetTitleColor(tcell.ColorAqua)
 }
 
 func (p *LogPanel) Blur() {
-	p.list.SetBorderColor(tcell.ColorWhite)
+	p.list.SetBorderColor(tcell.ColorGray)
+	p.list.SetTitleColor(tcell.ColorSilver)
 }

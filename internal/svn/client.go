@@ -25,6 +25,24 @@ func (c *Client) CWD() string {
 }
 
 func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
+	stdout, _, err := c.runOutput(ctx, args...)
+	return stdout, err
+}
+
+// runTargets ends option parsing and escapes paths for SVN subcommands that
+// recognize peg revisions. A terminal @ indicates an empty peg revision.
+func (c *Client) runTargets(ctx context.Context, args []string, paths ...string) ([]byte, error) {
+	args = append(args, "--")
+	for _, path := range paths {
+		if strings.ContainsRune(path, '@') {
+			path += "@"
+		}
+		args = append(args, path)
+	}
+	return c.run(ctx, args...)
+}
+
+func (c *Client) runOutput(ctx context.Context, args ...string) ([]byte, []byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -39,9 +57,9 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	start := time.Now()
 	err := cmd.Run()
 	dur := time.Since(start).Round(time.Millisecond)
-	if ctx.Err() == context.Canceled {
+	if err != nil && ctx.Err() == context.Canceled {
 		logfile.Append(fmt.Sprintf("svn %s cancelled after %s", argstr, dur))
-		return nil, fmt.Errorf("svn %s cancelled", argstr)
+		return nil, stderr.Bytes(), fmt.Errorf("svn %s cancelled: %w", argstr, context.Canceled)
 	}
 	if err != nil {
 		tail := strings.TrimSpace(stderr.String())
@@ -49,8 +67,8 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 			tail = tail[:400] + "..."
 		}
 		logfile.Append(fmt.Sprintf("svn %s FAILED in %s: %v — stderr=%q", argstr, dur, err, tail))
-		return nil, fmt.Errorf("svn %v: %w: %s", args, err, stderr.String())
+		return nil, stderr.Bytes(), fmt.Errorf("svn %v: %w: %s", args, err, stderr.String())
 	}
 	logfile.Append(fmt.Sprintf("svn %s ok in %s (%d bytes stdout)", argstr, dur, stdout.Len()))
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), stderr.Bytes(), nil
 }

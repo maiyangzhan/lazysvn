@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"sync"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -23,34 +25,43 @@ type App struct {
 	preview *PreviewPanel
 	hints   *HintBar
 
-	root    tview.Primitive
-	panels  []focusable
-	focused int
+	root          tview.Primitive
+	layout        *panelLayout
+	panels        []focusable
+	focused       int
+	previewSource int
+	previewFile   string
+	previewResume previewPosition
 
-	logLimit    int
-	modalActive bool
-	debounce    debouncer
-	diffs       *diffCache
+	logLimit      int
+	modalActive   bool
+	cancelPreview func()
+	cancelStatus  context.CancelFunc
+	cancelLog     context.CancelFunc
+	cancelLogPage context.CancelFunc
+	diffs         *diffCache
+}
+
+const (
+	filesPane = iota
+	logPane
+	diffPane
+)
+
+type previewTarget struct {
+	title string
+	file  string
+}
+
+type previewPosition struct {
+	file string
+	line int
 }
 
 type focusable interface {
 	View() tview.Primitive
 	Focus()
 	Blur()
-}
-
-type debouncer struct {
-	mu    sync.Mutex
-	timer *time.Timer
-}
-
-func (d *debouncer) Do(delay time.Duration, fn func()) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.timer != nil {
-		d.timer.Stop()
-	}
-	d.timer = time.AfterFunc(delay, fn)
 }
 
 func NewApp(client *svn.Client, logLimit int) *App {
@@ -75,46 +86,53 @@ func NewApp(client *svn.Client, logLimit int) *App {
 
 func (a *App) wireCallbacks() {
 	a.files.OnSelect = func(entry svn.FileEntry) {
-		if cached, ok := a.diffs.getFile(entry.Path); ok {
-			a.preview.SetContent(diffOrEmpty(cached))
+		if a.previewSource != filesPane {
 			return
 		}
-		a.debounce.Do(100*time.Millisecond, func() {
-			diff, err := a.client.Diff(context.Background(), entry.Path)
-			a.app.QueueUpdateDraw(func() {
-				if err != nil {
-					a.preview.SetContent("Error: " + err.Error())
-					return
-				}
+		a.stopPreview()
+		target := previewTarget{title: entry.Path}
+		if entry.Status != svn.Deleted && entry.Status != svn.Missing && !strings.HasSuffix(entry.Path, "/") {
+			target.file = entry.Path
+		}
+		if cached, ok := a.diffs.getFile(entry.Path); ok {
+			a.showDiff(target, cached)
+			return
+		}
+		a.loadPreview(
+			target,
+			func(ctx context.Context) (string, error) { return a.client.Diff(ctx, entry.Path) },
+			func(diff string) {
 				a.diffs.setFile(entry.Path, diff)
-				a.preview.SetContent(diffOrEmpty(diff))
-			})
-		})
+			},
+		)
 	}
 
 	a.log.OnSelect = func(entry svn.LogEntry) {
-		path := a.log.Path() // "" for repo-wide log; otherwise file-filter mode
-		if cached, ok := a.diffs.getRev(entry.Revision, path); ok {
-			a.preview.SetContent(diffOrEmpty(cached))
+		if a.previewSource != logPane {
 			return
 		}
-		a.debounce.Do(100*time.Millisecond, func() {
-			var diff string
-			var err error
-			if path != "" {
-				diff, err = a.client.DiffRevisionPath(context.Background(), entry.Revision, path)
-			} else {
-				diff, err = a.client.DiffRevision(context.Background(), entry.Revision)
-			}
-			a.app.QueueUpdateDraw(func() {
-				if err != nil {
-					a.preview.SetContent("Error: " + err.Error())
-					return
+		a.stopPreview()
+		path := a.log.Path() // "" for repo-wide log; otherwise file-filter mode
+		target := previewTarget{title: fmt.Sprintf("r%d", entry.Revision)}
+		if path != "" {
+			target.title += "  " + path
+		}
+		if cached, ok := a.diffs.getRev(entry.Revision, path); ok {
+			a.showDiff(target, cached)
+			return
+		}
+		a.loadPreview(
+			target,
+			func(ctx context.Context) (string, error) {
+				if path != "" {
+					return a.client.DiffRevisionPath(ctx, entry.Revision, path)
 				}
+				return a.client.DiffRevision(ctx, entry.Revision)
+			},
+			func(diff string) {
 				a.diffs.setRev(entry.Revision, path, diff)
-				a.preview.SetContent(diffOrEmpty(diff))
-			})
-		})
+			},
+		)
 	}
 
 	a.files.OnAction = func(key rune) {
@@ -158,30 +176,103 @@ func (a *App) wireCallbacks() {
 	a.preview.OnSearchClear = func() {
 		a.hints.ShowInfo("Preview search cleared")
 	}
+	a.preview.OnEditLine = func(line int) {
+		if a.previewFile != "" {
+			a.editFile(a.previewFile, line)
+		}
+	}
+	a.preview.OnEditUnavailable = func() {
+		if a.previewFile == "" {
+			a.hints.ShowInfo("Open-line requires a working-copy file")
+		} else {
+			a.hints.ShowInfo("No working-copy line at the cursor")
+		}
+	}
+}
+
+func (a *App) showDiff(target previewTarget, diff string) {
+	if target.file != "" {
+		path := target.file
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(a.client.CWD(), path)
+		}
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			target.file = ""
+		}
+	}
+	a.previewFile = target.file
+	a.preview.SetDiff(diffOrEmpty(diff), target.title, target.file != "")
+	if target.file != "" && a.previewResume.file == target.file {
+		a.preview.RestoreLine(a.previewResume.line)
+		a.previewResume = previewPosition{}
+	}
+}
+
+func (a *App) showPreviewMessage(title, message string) {
+	a.previewFile = ""
+	a.preview.SetDiff(message, title, false)
+}
+
+func (a *App) stopPreview() {
+	if a.cancelPreview != nil {
+		a.cancelPreview()
+		a.cancelPreview = nil
+	}
+}
+
+func (a *App) loadPreview(target previewTarget, load func(context.Context) (string, error), cache func(string)) {
+	a.showPreviewMessage(target.title, "Loading diff…")
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(100*time.Millisecond, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		diff, err := load(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		a.app.QueueUpdateDraw(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				a.showPreviewMessage(target.title, "Error: "+err.Error())
+				return
+			}
+			cache(diff)
+			a.showDiff(target, diff)
+		})
+	})
+	a.cancelPreview = func() {
+		cancel()
+		timer.Stop()
+	}
 }
 
 func (a *App) runOp(spinner, opName string, op func(ctx context.Context) error, onSuccess func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dismiss := ShowSpinner(a.app, a.root, spinner, cancel)
 	go func() {
+		defer cancel()
 		err := op(ctx)
 		dismiss()
-		cancel() // release ctx resources; no-op if already cancelled
-		if ctx.Err() == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			a.app.QueueUpdateDraw(func() {
 				a.hints.ShowInfo(fmt.Sprintf("%s cancelled", opName))
+				a.refreshAsync()
 			})
-			a.refreshAsync()
 			return
 		}
 		if err != nil {
-			a.reportError(opName, err)
+			a.queueError(opName, err)
 			return
 		}
-		if onSuccess != nil {
-			a.app.QueueUpdateDraw(onSuccess)
-		}
-		a.refreshAsync()
+		a.app.QueueUpdateDraw(func() {
+			if onSuccess != nil {
+				onSuccess()
+			}
+			a.refreshAsync()
+		})
 	}()
 }
 
@@ -192,18 +283,14 @@ func (a *App) doCommit() {
 	}
 	paths := entriesToPaths(targets)
 
-	a.modalActive = true
-	CommitPrompt(a.app, a.root, func(msg string, cancelled bool) {
-		a.modalActive = false
-		if cancelled || msg == "" {
-			return
-		}
-		a.runOp("Committing...", "commit",
-			func(ctx context.Context) error { return a.client.Commit(ctx, paths, msg) },
-			func() {
-				a.files.ClearMarks()
-				a.hints.ShowInfo(fmt.Sprintf("Committed %d file(s)", len(paths)))
-			})
+	a.confirmWriteTargets("Commit", paths, func() {
+		a.modalActive = true
+		CommitPrompt(a.app, a.root, func(msg string, cancelled bool) {
+			a.modalActive = false
+			if !cancelled && msg != "" {
+				a.commitPaths(paths, msg)
+			}
+		})
 	})
 }
 
@@ -213,20 +300,26 @@ func (a *App) doCommitEditor() {
 		return
 	}
 	paths := entriesToPaths(targets)
-	msg, err := editor.ForCommit(a.app)
-	if err != nil {
-		a.reportError("commit", err)
-		return
-	}
-	if msg == "" {
-		a.hints.ShowInfo("Commit cancelled (empty message)")
-		return
-	}
+	a.confirmWriteTargets("Commit", paths, func() {
+		msg, err := editor.ForCommit(a.app)
+		if err != nil {
+			a.reportError("commit", err)
+			return
+		}
+		if msg == "" {
+			a.hints.ShowInfo("Commit cancelled (empty message)")
+			return
+		}
+		a.commitPaths(paths, msg)
+	})
+}
+
+func (a *App) commitPaths(paths []string, msg string) {
 	a.runOp("Committing...", "commit",
 		func(ctx context.Context) error { return a.client.Commit(ctx, paths, msg) },
 		func() {
 			a.files.ClearMarks()
-			a.hints.ShowInfo(fmt.Sprintf("Committed %d file(s)", len(paths)))
+			a.hints.ShowInfo(fmt.Sprintf("Commit completed for %d target(s)", len(paths)))
 		})
 }
 
@@ -236,18 +329,12 @@ func (a *App) doRevert() {
 		return
 	}
 	paths := entriesToPaths(targets)
-	msg := fmt.Sprintf("Revert %d file(s)?", len(paths))
-	a.modalActive = true
-	Confirm(a.app, a.root, msg, func(yes bool) {
-		a.modalActive = false
-		if !yes {
-			return
-		}
+	a.confirmWriteTargets("Revert", paths, func() {
 		a.runOp("Reverting...", "revert",
 			func(ctx context.Context) error { return a.client.Revert(ctx, paths) },
 			func() {
 				a.files.ClearMarks()
-				a.hints.ShowInfo(fmt.Sprintf("Reverted %d file(s)", len(paths)))
+				a.hints.ShowInfo(fmt.Sprintf("Reverted %d target(s)", len(paths)))
 			})
 	})
 }
@@ -272,18 +359,12 @@ func (a *App) doRemove() {
 		return
 	}
 	paths := entriesToPaths(targets)
-	msg := fmt.Sprintf("Delete %d file(s)?", len(paths))
-	a.modalActive = true
-	Confirm(a.app, a.root, msg, func(yes bool) {
-		a.modalActive = false
-		if !yes {
-			return
-		}
+	a.confirmWriteTargets("Delete", paths, func() {
 		a.runOp("Removing...", "remove",
 			func(ctx context.Context) error { return a.client.Remove(ctx, paths) },
 			func() {
 				a.files.ClearMarks()
-				a.hints.ShowInfo(fmt.Sprintf("Removed %d file(s)", len(paths)))
+				a.hints.ShowInfo(fmt.Sprintf("Removed %d target(s)", len(paths)))
 			})
 	})
 }
@@ -305,18 +386,22 @@ func (a *App) doRemoveAny() {
 	if !picked || len(paths) == 0 {
 		return
 	}
-	msg := fmt.Sprintf("svn rm %d path(s)?  (e.g. %s)", len(paths), paths[0])
-	a.modalActive = true
-	Confirm(a.app, a.root, msg, func(yes bool) {
-		a.modalActive = false
-		if !yes {
-			return
-		}
+	a.confirmWriteTargets("Delete", paths, func() {
 		a.runOp("Removing...", "remove",
 			func(ctx context.Context) error { return a.client.Remove(ctx, paths) },
 			func() {
 				a.hints.ShowInfo(fmt.Sprintf("svn rm: %d path(s)", len(paths)))
 			})
+	})
+}
+
+func (a *App) confirmWriteTargets(action string, paths []string, onConfirm func()) {
+	a.modalActive = true
+	ConfirmTargets(a.app, a.root, action, a.client.CWD(), paths, func(yes bool) {
+		a.modalActive = false
+		if yes {
+			onConfirm()
+		}
 	})
 }
 
@@ -365,14 +450,23 @@ func (a *App) doUpdate() {
 }
 
 func (a *App) doLoadMoreLog() {
+	if a.log.state == logLoading || a.cancelLogPage != nil {
+		return
+	}
+	if a.log.state == logUnavailable {
+		a.hints.ShowInfo("Log unavailable. Press R to retry.")
+		return
+	}
 	oldest := a.log.OldestRevision()
 	if oldest <= 1 {
 		a.hints.ShowInfo("No more log entries")
 		return
 	}
 	path := a.log.Path()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelLogPage = cancel
 	go func() {
-		ctx := context.Background()
+		defer cancel()
 		var entries []svn.LogEntry
 		var err error
 		if path != "" {
@@ -380,17 +474,22 @@ func (a *App) doLoadMoreLog() {
 		} else {
 			entries, err = a.client.LogBefore(ctx, oldest, a.logLimit)
 		}
-		if err != nil {
-			a.reportError("log", err)
-			return
-		}
-		if len(entries) == 0 {
-			a.app.QueueUpdateDraw(func() {
-				a.hints.ShowInfo("No more log entries")
-			})
+		if ctx.Err() != nil {
 			return
 		}
 		a.app.QueueUpdateDraw(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.cancelLogPage = nil
+			if err != nil {
+				a.reportError("log", err)
+				return
+			}
+			if len(entries) == 0 {
+				a.hints.ShowInfo("No more log entries")
+				return
+			}
 			a.log.AppendEntries(entries)
 			a.hints.ShowInfo(fmt.Sprintf("Loaded %d more log entries", len(entries)))
 		})
@@ -452,23 +551,13 @@ func (a *App) doFileLogFor(path string) {
 		return
 	}
 	a.log.SetPathMode(path)
-	go func() {
-		logs, err := a.client.LogPath(context.Background(), path, a.logLimit)
-		if err != nil {
-			a.reportError("log", err)
-			a.app.QueueUpdateDraw(func() { a.log.SetPathMode("") })
-			return
-		}
-		a.app.QueueUpdateDraw(func() {
-			a.log.SetEntries(logs)
-			a.hints.ShowInfo(fmt.Sprintf("Filtered log to %s (%d entries) — Esc to exit", path, len(logs)))
-		})
-	}()
+	a.reloadLog(true)
+	a.setFocus(logPane)
 }
 
 func (a *App) doFileLogExit() {
 	a.log.SetPathMode("")
-	a.refreshAsync()
+	a.reloadLog(false)
 }
 
 func (a *App) doHelp() {
@@ -518,15 +607,30 @@ func (a *App) doFilterText() {
 
 func (a *App) doEdit() {
 	entry := a.files.SelectedEntry()
-	if entry == nil {
-		return
+	if entry != nil {
+		a.editFile(entry.Path, 0)
 	}
-	path := entry.Path
-	if err := editor.Launch(a.app, path); err != nil {
+}
+
+func (a *App) editFile(path string, line int) {
+	bookmark := previewPosition{file: path, line: line}
+	if !filepath.IsAbs(path) {
+		absolute, err := filepath.Abs(filepath.Join(a.client.CWD(), path))
+		if err != nil {
+			a.reportError("edit", err)
+			return
+		}
+		path = absolute
+	}
+	if err := editor.LaunchAt(a.app, path, line); err != nil {
 		a.reportError("edit", err)
 		return
 	}
+	if bookmark.line > 0 {
+		a.previewResume = bookmark
+	}
 	// File content may have changed; drop its cached diff and refresh.
+	a.stopPreview()
 	a.diffs.clearFiles()
 	a.refreshAsync()
 }
@@ -556,48 +660,45 @@ func (a *App) doPreviewSearch() {
 func (a *App) reportError(op string, err error) {
 	msg := fmt.Sprintf("%s: %s", op, err.Error())
 	logfile.Append(msg)
+	a.hints.ShowError(msg)
+}
+
+// queueError is for background workers. Input handlers can call reportError
+// directly because tview redraws after handling input.
+func (a *App) queueError(op string, err error) {
 	a.app.QueueUpdateDraw(func() {
-		a.hints.ShowError(msg)
+		a.reportError(op, err)
 	})
 }
 
 func (a *App) updateHints() {
 	switch a.focused {
-	case 0:
+	case filesPane:
 		a.hints.Set([]Hint{
-			{Key: "j/k", Label: "nav"},
 			{Key: "Space", Label: "mark"},
 			{Key: "/", Label: "find"},
+			{Key: "Enter", Label: "diff"},
 			{Key: "c/C", Label: "commit"},
-			{Key: "r", Label: "revert"},
-			{Key: "a", Label: "add"},
-			{Key: "x/X", Label: "delete"},
-			{Key: "e", Label: "edit"},
-			{Key: "m", Label: "resolve"},
+			{Key: "Tab", Label: "switch"},
+			{Key: "?", Label: "help"},
+			{Key: "q", Label: "quit"},
+		})
+	case logPane:
+		a.hints.Set([]Hint{
+			{Key: "M", Label: "more"},
 			{Key: "L", Label: "file log"},
-			{Key: "u", Label: "update"},
-			{Key: "?", Label: "help"},
-			{Key: "q", Label: "quit"},
-		})
-	case 1:
-		a.hints.Set([]Hint{
-			{Key: "j/k", Label: "nav"},
-			{Key: "M", Label: "load more"},
-			{Key: "L", Label: "path log"},
-			{Key: "Esc", Label: "exit path"},
+			{Key: "Enter", Label: "diff"},
 			{Key: "Tab", Label: "switch"},
-			{Key: "u", Label: "update"},
 			{Key: "?", Label: "help"},
 			{Key: "q", Label: "quit"},
 		})
-	case 2:
+	case diffPane:
 		a.hints.Set([]Hint{
-			{Key: "^u/^d", Label: "scroll"},
+			{Key: "j/k", Label: "move"},
+			{Key: "[c/]c", Label: "hunk"},
+			{Key: "e", Label: "open line"},
 			{Key: "/", Label: "search"},
-			{Key: "n/N", Label: "next/prev"},
-			{Key: "Esc", Label: "clear"},
 			{Key: "Tab", Label: "switch"},
-			{Key: "u", Label: "update"},
 			{Key: "?", Label: "help"},
 			{Key: "q", Label: "quit"},
 		})
@@ -607,33 +708,22 @@ func (a *App) updateHints() {
 func (a *App) Run() error {
 	logfile.Append(fmt.Sprintf("startup: cwd=%s log-limit=%d mouse=%v",
 		a.client.CWD(), a.logLimit, os.Getenv("LAZYSVN_NO_MOUSE") == ""))
-	ctx := context.Background()
-	entries, err := a.client.Status(ctx)
-	if err != nil {
-		return err
-	}
-	logs, err := a.client.Log(ctx, a.logLimit)
+	entries, err := a.client.Status(context.Background())
 	if err != nil {
 		return err
 	}
 	a.files.SetEntries(entries)
-	a.log.SetEntries(logs)
+	a.showEmptyPreview()
 
-	leftCol := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.files.View(), 0, 1, true).
-		AddItem(a.log.View(), 0, 1, false)
-
-	content := tview.NewFlex().SetDirection(tview.FlexColumn).
-		AddItem(leftCol, 0, 2, true).
-		AddItem(a.preview.View(), 0, 3, false)
-
+	a.layout = newPanelLayout(a.panels)
 	root := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(content, 0, 1, true).
+		AddItem(a.newStatusBar(), 1, 0, false).
+		AddItem(a.layout, 0, 1, true).
 		AddItem(a.hints.View(), 1, 0, false)
 
 	a.root = root
 	a.app.SetRoot(root, true)
-	a.setFocus(0)
+	a.setFocus(filesPane)
 	a.app.SetInputCapture(a.globalKeys)
 	// Keep a.focused in sync when the user clicks on a different panel.
 	// Mouse capture runs on the event loop with no draw lock held, so
@@ -648,6 +738,9 @@ func (a *App) Run() error {
 			return event, action
 		}
 		mx, my := event.Position()
+		if a.app.GetFocus() == a.panels[a.focused].View() && !a.layout.InRect(mx, my) {
+			return nil, action
+		}
 		for i, p := range a.panels {
 			x, y, w, h := p.View().GetRect()
 			if mx >= x && mx < x+w && my >= y && my < y+h {
@@ -660,6 +753,15 @@ func (a *App) Run() error {
 		return event, action
 	})
 
+	defer func() {
+		a.stopPreview()
+		for _, cancel := range []context.CancelFunc{a.cancelStatus, a.cancelLog, a.cancelLogPage} {
+			if cancel != nil {
+				cancel()
+			}
+		}
+	}()
+	a.reloadLog(false)
 	return a.app.Run()
 }
 
@@ -674,6 +776,11 @@ func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyBacktab:
 		a.cycleFocus(-1)
 		return nil
+	case tcell.KeyEnter:
+		if a.focused != diffPane && a.app.GetFocus() == a.panels[a.focused].View() {
+			a.setFocus(diffPane)
+			return nil
+		}
 	case tcell.KeyCtrlD:
 		a.preview.ScrollHalfPageDown()
 		return nil
@@ -696,10 +803,10 @@ func (a *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 		if !onPanel {
 			return event
 		}
-		if a.focused == 1 && a.log.Path() != "" {
+		if a.focused == logPane && a.log.Path() != "" {
 			return event
 		}
-		if a.focused == 2 && a.preview.SearchTerm() != "" {
+		if a.focused == diffPane && a.preview.SearchTerm() != "" {
 			return event
 		}
 		a.app.Stop()
@@ -732,33 +839,133 @@ func (a *App) setFocus(idx int) {
 		a.panels[a.focused].Blur()
 	}
 	a.focused = idx
+	if a.layout != nil {
+		a.layout.setActive(idx)
+	}
+	if idx != diffPane && idx != a.previewSource {
+		a.previewSource = idx
+		if idx == filesPane {
+			if entry := a.files.SelectedEntry(); entry != nil && a.files.OnSelect != nil {
+				a.files.OnSelect(*entry)
+			}
+		} else if entry := a.log.SelectedEntry(); entry != nil && a.log.OnSelect != nil {
+			a.log.OnSelect(*entry)
+		}
+		a.showEmptyPreview()
+	}
 	a.panels[a.focused].Focus()
 	a.app.SetFocus(a.panels[a.focused].View())
 	a.updateHints()
 }
 
+func (a *App) showEmptyPreview() {
+	if a.previewSource == filesPane && a.files.SelectedEntry() == nil {
+		a.stopPreview()
+		a.showPreviewMessage("", "No working-copy changes to preview")
+	}
+	if a.previewSource == logPane && a.log.SelectedEntry() == nil {
+		a.stopPreview()
+		message := "No log entries to preview"
+		switch a.log.state {
+		case logLoading:
+			message = "Loading log…"
+		case logUnavailable:
+			message = "Log unavailable. Press R to retry."
+		}
+		a.showPreviewMessage(a.log.Path(), message)
+	}
+}
+
+// Refreshes share neither their completion nor their errors. A newer request
+// supersedes older work for the same panel.
 func (a *App) refreshAsync() {
+	a.reloadStatus()
+	a.reloadLog(false)
+}
+
+func (a *App) reloadStatus() {
+	if a.cancelStatus != nil {
+		a.cancelStatus()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelStatus = cancel
 	go func() {
-		ctx := context.Background()
+		defer cancel()
 		entries, err := a.client.Status(ctx)
-		if err != nil {
-			a.reportError("status", err)
+		if ctx.Err() != nil {
 			return
 		}
-		var logs []svn.LogEntry
-		if path := a.log.Path(); path != "" {
-			logs, err = a.client.LogPath(ctx, path, a.logLimit)
-		} else {
-			logs, err = a.client.Log(ctx, a.logLimit)
-		}
-		if err != nil {
-			a.reportError("log", err)
-			return
-		}
-		a.diffs.clearFiles()
 		a.app.QueueUpdateDraw(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.cancelStatus = nil
+			if err != nil {
+				a.reportError("status", err)
+				return
+			}
+			if a.previewSource == filesPane {
+				a.stopPreview()
+			}
+			a.diffs.clearFiles()
 			a.files.SetEntries(entries)
-			a.log.SetEntries(logs)
+			if a.previewSource == filesPane {
+				a.showEmptyPreview()
+			}
+		})
+	}()
+}
+
+func (a *App) reloadLog(announcePath bool) {
+	if a.cancelLog != nil {
+		a.cancelLog()
+	}
+	if a.cancelLogPage != nil {
+		a.cancelLogPage()
+		a.cancelLogPage = nil
+	}
+	path := a.log.Path()
+	a.log.setState(logLoading)
+	if a.previewSource == logPane {
+		a.showEmptyPreview()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelLog = cancel
+	go func() {
+		defer cancel()
+		var entries []svn.LogEntry
+		var err error
+		if path == "" {
+			entries, err = a.client.Log(ctx, a.logLimit)
+		} else {
+			entries, err = a.client.LogPath(ctx, path, a.logLimit)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		a.app.QueueUpdateDraw(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.cancelLog = nil
+			if err != nil {
+				a.log.setState(logUnavailable)
+				if a.previewSource == logPane {
+					a.showEmptyPreview()
+					a.reportError("log", err)
+				} else {
+					logfile.Append(fmt.Sprintf("log: %v", err))
+				}
+				return
+			}
+			a.log.setState(logReady)
+			a.log.SetEntries(entries)
+			if a.previewSource == logPane {
+				a.showEmptyPreview()
+				if announcePath {
+					a.hints.ShowInfo(fmt.Sprintf("Filtered log to %s (%d entries) — Esc to exit", path, len(entries)))
+				}
+			}
 		})
 	}()
 }

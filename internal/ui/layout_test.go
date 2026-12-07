@@ -69,6 +69,7 @@ esac
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("VIM_SERVERNAME", "")
+	t.Setenv("VISUAL", "")
 	t.Setenv("EDITOR", "vim")
 	t.Setenv("LAZYSVN_LAYOUT_EDITOR_ARGS", editorArgs)
 

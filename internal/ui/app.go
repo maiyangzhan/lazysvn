@@ -219,8 +219,10 @@ func (a *App) showDiff(target previewTarget, diff string) {
 	}
 	a.previewFile = target.file
 	a.preview.SetDiff(diffOrEmpty(diff), target.title, target.file != "")
-	if target.file != "" && a.previewResume.file == target.file {
-		a.preview.RestoreLine(a.previewResume.line)
+	if a.previewResume.file != "" {
+		if target.file == a.previewResume.file {
+			a.preview.RestoreLine(a.previewResume.line)
+		}
 		a.previewResume = previewPosition{}
 	}
 }
@@ -382,11 +384,23 @@ func (a *App) doAdd() {
 		return
 	}
 	paths := entriesToPaths(targets)
+	hasDir := false
+	for _, p := range paths {
+		if isDirectoryTarget(a.client.CWD(), p) {
+			hasDir = true
+			break
+		}
+	}
 	a.runOp("Adding...", "add",
-		func(ctx context.Context) error { return a.client.Add(ctx, paths) },
+		func(ctx context.Context) error {
+			if hasDir {
+				return a.client.AddForce(ctx, paths)
+			}
+			return a.client.Add(ctx, paths)
+		},
 		func() {
 			a.files.ClearMarks()
-			a.hints.ShowInfo(fmt.Sprintf("Added %d file(s)", len(paths)))
+			a.hints.ShowInfo(fmt.Sprintf("Added %d target(s)", len(paths)))
 		})
 }
 
@@ -603,6 +617,10 @@ func (a *App) doFileLog() {
 	if entry == nil {
 		return
 	}
+	if entry.Status == svn.Untracked && !strings.HasSuffix(entry.Path, "/") {
+		a.hints.ShowInfo("Untracked path has no SVN history")
+		return
+	}
 	a.doFileLogFor(entry.Path)
 }
 
@@ -709,9 +727,18 @@ func (a *App) doFilterText() {
 
 func (a *App) doEdit() {
 	entry := a.files.SelectedEntry()
-	if entry != nil {
-		a.editFile(entry.Path, 0)
+	if entry == nil {
+		return
 	}
+	if entry.Status == svn.Deleted || entry.Status == svn.Missing {
+		a.hints.ShowInfo("Cannot edit a deleted or missing file")
+		return
+	}
+	if isDirectoryTarget(a.client.CWD(), entry.Path) {
+		a.hints.ShowInfo("Cannot open a directory in editor")
+		return
+	}
+	a.editFile(entry.Path, 0)
 }
 
 func (a *App) editFile(path string, line int) {
@@ -960,6 +987,7 @@ func (a *App) setFocus(idx int) {
 func (a *App) showEmptyPreview() {
 	if a.previewSource == filesPane && a.files.SelectedEntry() == nil {
 		a.stopPreview()
+		a.previewResume = previewPosition{}
 		a.showPreviewMessage("", "No working-copy changes to preview")
 	}
 	if a.previewSource == logPane && a.log.SelectedEntry() == nil {

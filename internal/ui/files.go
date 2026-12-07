@@ -264,7 +264,11 @@ func (p *FilesPanel) formatLabel(e svn.FileEntry) string {
 		// the worst of the directory's children.
 		return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  [blue]" + escaped + "[-]"
 	}
-	return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  " + escaped
+	label := mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  " + escaped
+	if e.Changelist != "" {
+		label += " [grey](" + tview.Escape(e.Changelist) + ")[-]"
+	}
+	return label
 }
 
 func (p *FilesPanel) renderItem(idx int) {

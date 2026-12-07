@@ -23,7 +23,7 @@ Browse file status, view diffs, commit, revert, and update — all without leavi
 - **Single-file log drill-down** — `L` on a file shows only its history and scopes the preview to that file's changes at each revision; `M` loads more older entries; in the Log panel, `L` opens `fzf` (when available) to fuzzy-pick any path in the working copy, including files with no pending changes
 - **Live diff preview** — auto-updates as you navigate, with syntax coloring, bounded LRU caching, large-diff truncation guard (2 MiB), local previews for untracked files (with `e` open-at-line), and full commit headers with changed paths on Log revisions
 - **Conflict resolution** — pick `mine-conflict` / `theirs-conflict` / `mine-full` / `theirs-full` from a modal when resolving
-- **In-app editor launch** — `e` opens `$EDITOR` on the current file (honors `VIM_SERVERNAME`). After editing from Diff, the refreshed preview restores the previous file line or the nearest available line.
+- **In-app editor launch** — `e` opens `$VISUAL` / `$EDITOR` on the current file (honors `VIM_SERVERNAME`). After editing from Diff, the refreshed preview restores the previous file line or the nearest available line.
 - **Multi-line commit** — `c` for a quick one-liner, `C` to compose in `$EDITOR`
 - **Non-blocking writes** — commits, reverts, updates run in the background with a spinner, never freezing the TUI
 - **SVN update** — `u` to update with a progress indicator; warns when conflicts are produced
@@ -120,7 +120,7 @@ Use `Tab` or `Shift-Tab` to switch panels. In a narrow Vim popup, press `Enter` 
 | `a` | Add untracked entry/entries to version control (recurses into directories) |
 | `x` | Delete entry/entries (with confirmation; uses `svn rm --force` for locally modified versioned paths and deletes untracked paths from disk) |
 | `X` | Fuzzy-pick any path in the working copy via `fzf` (files **and** directories, even ones with no pending changes) and `svn rm` it. Tab in fzf to multi-select for batch removal. Requires fzf on `$PATH`. |
-| `e` | Open current file in `$EDITOR` (or `vi`); honors `VIM_SERVERNAME` |
+| `e` | Open current file in `$VISUAL` / `$EDITOR` (or `vi`); honors `VIM_SERVERNAME` |
 | `m` | Resolve conflict(s): pick `mine-conflict` / `theirs-conflict` / `mine-full` / `theirs-full` / mark resolved (recurses into directories) |
 | `L` | Toggle single-file log for the current item (toggle) |
 

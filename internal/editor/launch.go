@@ -52,7 +52,7 @@ func LaunchAt(app *tview.Application, path string, line int) error {
 		}
 	}
 
-	command := editorCommand(os.Getenv("EDITOR"), path, line)
+	command := editorCommand(resolveEditorEnv(), path, line)
 	logfile.Append(fmt.Sprintf("editor: launching %q (suspended tview)", command))
 
 	var cmdErr error
@@ -67,6 +67,13 @@ func LaunchAt(app *tview.Application, path string, line int) error {
 		logfile.Append(fmt.Sprintf("editor: %s exited with %v", command[0], cmdErr))
 	}
 	return cmdErr
+}
+
+func resolveEditorEnv() string {
+	if v := strings.TrimSpace(os.Getenv("VISUAL")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("EDITOR"))
 }
 
 func editorCommand(editor, path string, line int) []string {

@@ -23,3 +23,21 @@ func TestEditorCommandLineJump(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveEditorEnvPrefersVisual(t *testing.T) {
+	t.Setenv("VISUAL", "nvim -u NONE")
+	t.Setenv("EDITOR", "vim")
+	if got := resolveEditorEnv(); got != "nvim -u NONE" {
+		t.Fatalf("resolveEditorEnv() = %q, want nvim -u NONE", got)
+	}
+
+	t.Setenv("VISUAL", "   ")
+	if got := resolveEditorEnv(); got != "vim" {
+		t.Fatalf("resolveEditorEnv() fallback = %q, want vim", got)
+	}
+
+	t.Setenv("EDITOR", "")
+	if got := resolveEditorEnv(); got != "" {
+		t.Fatalf("resolveEditorEnv() empty = %q, want empty", got)
+	}
+}

@@ -50,6 +50,7 @@ esac
 			}
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("VIM_SERVERNAME", "")
+			t.Setenv("VISUAL", "")
 			editorPath := filepath.Join(dir, "missing-editor")
 			argsFile := filepath.Join(wc, "editor-args")
 			if tc.op == "" {
@@ -182,6 +183,7 @@ esac
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("VIM_SERVERNAME", "")
+	t.Setenv("VISUAL", "")
 	t.Setenv("EDITOR", editorPath)
 	t.Setenv("LAZYSVN_TEST_COMMIT_ARGS", commitArgsFile)
 	t.Setenv("LAZYSVN_TEST_COMMIT_BODY", commitBodyFile)
@@ -258,5 +260,59 @@ esac
 	}
 	if _, err := os.Stat(args[3]); !os.IsNotExist(err) {
 		t.Fatalf("temp commit message file %q was not cleaned up (stat err: %v)", args[3], err)
+	}
+}
+
+func TestDoEditFileLogAndPreviewResumeGuards(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(svn.New(dir), 50)
+	t.Cleanup(func() { app.hints.Stop() })
+
+	// Deleted / missing / directory entries are rejected cleanly by doEdit.
+	app.files.SetEntries([]svn.FileEntry{
+		{Path: "gone.sv", Status: svn.Deleted},
+		{Path: "missing.sv", Status: svn.Missing},
+		{Path: "sub", Status: svn.PropertyModified},
+		{Path: "scratch.sv", Status: svn.Untracked},
+	})
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"gone.sv", "Cannot edit a deleted or missing file"},
+		{"missing.sv", "Cannot edit a deleted or missing file"},
+		{"sub", "Cannot open a directory in editor"},
+	} {
+		app.files.JumpToPath(tc.path)
+		app.doEdit()
+		if got := strings.TrimSpace(app.hints.view.GetText(true)); got != tc.want {
+			t.Errorf("doEdit(%s) hint = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+
+	// Untracked non-directory path is rejected cleanly by doFileLog.
+	app.files.JumpToPath("scratch.sv")
+	app.doFileLog()
+	if got := strings.TrimSpace(app.hints.view.GetText(true)); got != "Untracked path has no SVN history" {
+		t.Errorf("doFileLog(untracked) hint = %q", got)
+	}
+	if app.log.Path() != "" {
+		t.Errorf("log path = %q, want empty", app.log.Path())
+	}
+
+	// Stale previewResume is cleared when another file is displayed or preview becomes empty.
+	app.previewResume = previewPosition{file: "reverted.sv", line: 15}
+	app.showDiff(previewTarget{title: "other.sv", file: "other.sv"}, "@@ -1 +1 @@\n-a\n+b\n")
+	if app.previewResume != (previewPosition{}) {
+		t.Errorf("previewResume not cleared after showing another file: %+v", app.previewResume)
+	}
+	app.previewResume = previewPosition{file: "reverted.sv", line: 15}
+	app.files.SetEntries(nil)
+	app.showEmptyPreview()
+	if app.previewResume != (previewPosition{}) {
+		t.Errorf("previewResume not cleared on empty preview: %+v", app.previewResume)
 	}
 }

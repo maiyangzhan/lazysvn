@@ -88,4 +88,8 @@ func TestWithSynthesizedDirsDeduplicatesExistingDirectoryAndEscapesLabels(t *tes
 	if label != "  [yellow]M[-]  top/src/a[red[].sv" {
 		t.Fatalf("escaped label = %q", label)
 	}
+	clLabel := panel.formatLabel(svn.FileEntry{Path: "src/hna.sv", Status: svn.Modified, Changelist: "rtl[1]"})
+	if clLabel != "  [yellow]M[-]  src/hna.sv [grey](rtl[1[])[-]" {
+		t.Fatalf("changelist label = %q", clLabel)
+	}
 }

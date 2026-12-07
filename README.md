@@ -14,20 +14,20 @@ Browse file status, view diffs, commit, revert, and update — all without leavi
 - **Adaptive layout** — Files and Log alongside Diff in wide terminals, with one full-width panel at a time in terminals narrower than 96 columns
 - **Mouse support** — click any panel to focus it, wheel to scroll. (Most terminals require Shift-click or Option-drag to copy text once mouse mode is active.) Set `LAZYSVN_NO_MOUSE=1` to disable mouse mode entirely if your terminal misbehaves.
 - **Vim-style navigation** — `j`/`k`, `g`/`G`, `Ctrl-U`/`Ctrl-D` for preview scrolling
-- **Diff navigation** — press `Enter` from Files or Log to focus Diff, move the line cursor with `j` / `k`, jump between hunks with `[c` / `]c`, or press `/` to search. Press `e` to open the cursor's working-copy line in Vim, Neovim, or vi.
+- **Diff navigation** — press `Enter` from Files or Log to focus Diff, move the line cursor with `j` / `k`, scroll horizontally with `h` / `l` / `0`, jump between hunks with `[c` / `]c`, or press `/` to search. Press `e` to open the cursor's working-copy line in Vim, Neovim, or vi.
 - **File operations** — commit, revert, add, delete, all with single-key shortcuts
 - **Multi-select** — `Space` to mark multiple files for batch operations
 - **Write target confirmation** — commit, revert, and delete show the target paths and recursive directory scope. Press `y` to proceed or `Esc` to cancel. File filters preserve marked targets.
 - **File filter / fuzzy find** — `/` opens an `fzf` picker over the panel and jumps the cursor to the selected entry; falls back to a substring filter when fzf isn't on `$PATH`
 - **Directory operations** — the Files panel also shows synthesized directory rows (path ends with `/`, status = worst child); marking a directory and pressing `c` / `r` / `a` / `x` / `m` operates on the whole subtree (`svn revert` / `svn resolve` get `--depth=infinity` automatically). `X` fuzzy-picks **any** path in the working copy (clean or dirty, files or dirs) for `svn rm`.
 - **Single-file log drill-down** — `L` on a file shows only its history and scopes the preview to that file's changes at each revision; `M` loads more older entries; in the Log panel, `L` opens `fzf` (when available) to fuzzy-pick any path in the working copy, including files with no pending changes
-- **Live diff preview** — auto-updates as you navigate, with syntax coloring and per-path caching
+- **Live diff preview** — auto-updates as you navigate, with syntax coloring, bounded LRU caching, large-diff truncation guard (2 MiB), local previews for untracked files (with `e` open-at-line), and full commit headers with changed paths on Log revisions
 - **Conflict resolution** — pick `mine-conflict` / `theirs-conflict` / `mine-full` / `theirs-full` from a modal when resolving
 - **In-app editor launch** — `e` opens `$EDITOR` on the current file (honors `VIM_SERVERNAME`). After editing from Diff, the refreshed preview restores the previous file line or the nearest available line.
 - **Multi-line commit** — `c` for a quick one-liner, `C` to compose in `$EDITOR`
 - **Non-blocking writes** — commits, reverts, updates run in the background with a spinner, never freezing the TUI
 - **SVN update** — `u` to update with a progress indicator; warns when conflicts are produced
-- **Status summary** — the top line shows working-copy counts and the number of marks. Files reports property-only changes (`P`), missing paths (`!`), replacements (`R`), content or property conflicts (`C`), and tree conflicts (`T`).
+- **Status summary** — the top line shows working-copy counts, mark count, and the SVN relative URL & BASE revision (`^/branch@rN`). Files reports property-only changes (`P`), missing paths (`!`), replacements (`R`), content or property conflicts (`C`), and tree conflicts (`T`).
 - **Built-in help** — `?` shows the full keybinding reference
 - **Vim integration** — optional `:LazySvn` command to launch from inside Vim
 - **Offline-friendly** — the Files panel and working-copy diffs remain usable when the repository is unavailable. Log loads independently and shows a retry hint on failure.
@@ -118,7 +118,7 @@ Use `Tab` or `Shift-Tab` to switch panels. In a narrow Vim popup, press `Enter` 
 | `C` | Review commit targets, then compose a multi-line message in `$EDITOR` |
 | `r` | Revert marked/current entry/entries (with confirmation; recurses into directories via `--depth=infinity`) |
 | `a` | Add untracked entry/entries to version control (recurses into directories) |
-| `x` | Delete entry/entries (with confirmation) |
+| `x` | Delete entry/entries (with confirmation; uses `svn rm --force` for locally modified versioned paths and deletes untracked paths from disk) |
 | `X` | Fuzzy-pick any path in the working copy via `fzf` (files **and** directories, even ones with no pending changes) and `svn rm` it. Tab in fzf to multi-select for batch removal. Requires fzf on `$PATH`. |
 | `e` | Open current file in `$EDITOR` (or `vi`); honors `VIM_SERVERNAME` |
 | `m` | Resolve conflict(s): pick `mine-conflict` / `theirs-conflict` / `mine-full` / `theirs-full` / mark resolved (recurses into directories) |
@@ -137,6 +137,7 @@ Use `Tab` or `Shift-Tab` to switch panels. In a narrow Vim popup, press `Enter` 
 | Key | Action |
 |---|---|
 | `j` / `k`, `↑` / `↓` | Move the line cursor |
+| `h` / `l`, `←` / `→`, `0` | Scroll horizontally left / right / reset to column 0 |
 | `g` / `G` | Jump to the first / last diff line |
 | `[c` / `]c` | Jump to the previous / next hunk |
 | `e` | Open the cursor's exact working-copy line in Vim, Neovim, or vi. Added and context lines have a destination. Deleted lines, diff headers, and revision previews show a notice. |

@@ -13,12 +13,21 @@ import (
 
 // ConfirmTargets shows the paths for a write operation. Only y confirms it.
 func ConfirmTargets(app *tview.Application, root tview.Primitive, action, cwd string, paths []string, onDone func(bool)) {
+	ConfirmTargetsWithNotes(app, root, action, cwd, paths, nil, onDone)
+}
+
+// ConfirmTargetsWithNotes shows the paths for a write operation with optional
+// per-path annotations (e.g. untracked disk removal or --force).
+func ConfirmTargetsWithNotes(app *tview.Application, root tview.Primitive, action, cwd string, paths []string, notes map[string]string, onDone func(bool)) {
 	var content strings.Builder
 	content.WriteString("Directories include their subtrees.\n")
 	for _, path := range paths {
 		content.WriteString(strconv.Quote(path))
 		if isDirectoryTarget(cwd, path) {
 			content.WriteString(" (recursive)")
+		}
+		if note := notes[path]; note != "" {
+			content.WriteString(" (" + note + ")")
 		}
 		content.WriteByte('\n')
 	}
@@ -274,6 +283,7 @@ func HelpModal(app *tview.Application, root tview.Primitive, onClose func()) {
 
 [yellow::b]Diff panel[-::-]
   j / k, Up / Down   move the line cursor
+  h / l / 0          scroll horizontally left / right / reset
   g / G              go to the first / last diff line
   [c / ]c            jump to previous / next hunk
   e                  open the cursor's working-copy line in Vim

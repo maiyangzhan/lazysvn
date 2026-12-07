@@ -1,12 +1,17 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/maiyangzhan/lazysvn/internal/svn"
 )
 
 func TestRenderDiffEscapingAndSearch(t *testing.T) {
@@ -167,5 +172,93 @@ func TestPreviewCursorFollowsMouseAndPageNavigation(t *testing.T) {
 	preview.view.GetInputCapture()(tcell.NewEventKey(tcell.KeyEnd, 0, tcell.ModNone))
 	if line := preview.sourceLine(); line != 7 {
 		t.Fatalf("End selected source line %d, want 7", line)
+	}
+}
+
+func TestPreviewHorizontalScroll(t *testing.T) {
+	preview := NewPreviewPanel()
+	preview.view.SetRect(0, 0, 20, 5)
+	preview.SetDiff("+"+strings.Repeat("x", 80)+"\n", "wide.sv", true)
+
+	sendRune := func(r rune) {
+		preview.view.GetInputCapture()(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+	}
+	sendKey := func(k tcell.Key) {
+		preview.view.GetInputCapture()(tcell.NewEventKey(k, 0, tcell.ModNone))
+	}
+
+	sendRune('l')
+	if _, col := preview.view.GetScrollOffset(); col != 4 {
+		t.Fatalf("col after l = %d, want 4", col)
+	}
+	sendKey(tcell.KeyRight)
+	if _, col := preview.view.GetScrollOffset(); col != 8 {
+		t.Fatalf("col after Right = %d, want 8", col)
+	}
+	sendRune('h')
+	if _, col := preview.view.GetScrollOffset(); col != 4 {
+		t.Fatalf("col after h = %d, want 4", col)
+	}
+	sendRune('0')
+	if _, col := preview.view.GetScrollOffset(); col != 0 {
+		t.Fatalf("col after 0 = %d, want 0", col)
+	}
+	sendKey(tcell.KeyLeft)
+	if _, col := preview.view.GetScrollOffset(); col != 0 {
+		t.Fatalf("col after Left at 0 = %d, want 0", col)
+	}
+}
+
+func TestPreviewUntrackedFileAndRevisionHeader(t *testing.T) {
+	dir := t.TempDir()
+	textPath := filepath.Join(dir, "new.sv")
+	if err := os.WriteFile(textPath, []byte("line one\nline two\nline three\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := previewUntrackedFile(dir, "new.sv", 1024)
+	if err != nil {
+		t.Fatalf("previewUntrackedFile text: %v", err)
+	}
+	lines, hunks := parseDiffRows(diff)
+	if len(hunks) != 1 || lines[3] != 1 || lines[5] != 3 {
+		t.Fatalf("synthetic diff did not map lines 1..3: lines=%v hunks=%+v diff=%q", lines, hunks, diff)
+	}
+
+	binPath := filepath.Join(dir, "wave.bin")
+	if err := os.WriteFile(binPath, []byte{0x01, 0x00, 0x02, 0x03}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binPreview, err := previewUntrackedFile(dir, "wave.bin", 1024)
+	if err != nil || !strings.Contains(binPreview, "untracked binary file") {
+		t.Fatalf("binary preview = (%q, %v)", binPreview, err)
+	}
+
+	subDir := filepath.Join(dir, "scratch")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "a.log"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirPreview, err := previewUntrackedFile(dir, "scratch", 1024)
+	if err != nil || !strings.Contains(dirPreview, "untracked directory: 1 item(s)") || !strings.Contains(dirPreview, "a.log") {
+		t.Fatalf("dir preview = (%q, %v)", dirPreview, err)
+	}
+
+	entry := svn.LogEntry{
+		Revision: 88,
+		Author:   "alice",
+		Date:     time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+		Message:  "summary line\n\ndetailed body",
+	}
+	paths := []svn.ChangedPath{
+		{Action: "M", Path: "/trunk/hna.sv"},
+		{Action: "A", Path: "/trunk/l2.sv", CopyFromPath: "/trunk/old.sv", CopyFromRev: 80},
+	}
+	revText := formatRevisionPreview(entry, paths, "@@ -1 +1 @@\n-old\n+new\n")
+	for _, want := range []string{"Commit:  r88", "Author:  alice", "summary line", "detailed body", "M /trunk/hna.sv", "from /trunk/old.sv@r80", "+new"} {
+		if !strings.Contains(revText, want) {
+			t.Errorf("revision preview missing %q in:\n%s", want, revText)
+		}
 	}
 }

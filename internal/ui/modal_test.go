@@ -67,3 +67,34 @@ func TestConfirmTargetsDisplaysPathsAndRequiresExplicitConfirmation(t *testing.T
 		t.Error("confirmation did not restore focus to root")
 	}
 }
+
+func TestConfirmTargetsWithNotesAndRemoveUntrackedGuard(t *testing.T) {
+	cwd := t.TempDir()
+	app := tview.NewApplication()
+	root := tview.NewBox()
+	ConfirmTargetsWithNotes(app, root, "Delete", cwd, []string{"scratch.tmp", "mod.sv"}, map[string]string{
+		"scratch.tmp": "untracked, delete from disk",
+		"mod.sv":      "force",
+	}, func(bool) {})
+	targets := app.GetFocus().(*tview.TextView)
+	text := targets.GetText(true)
+	if !strings.Contains(text, `"scratch.tmp" (untracked, delete from disk)`) || !strings.Contains(text, `"mod.sv" (force)`) {
+		t.Fatalf("notes missing in confirmation: %q", text)
+	}
+
+	victim := filepath.Join(cwd, "scratch.tmp")
+	if err := os.WriteFile(victim, []byte("tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeUntrackedPath(cwd, "scratch.tmp"); err != nil {
+		t.Fatalf("removeUntrackedPath inside wc failed: %v", err)
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatalf("expected victim to be removed, stat err = %v", err)
+	}
+	for _, bad := range []string{".", "..", "../outside"} {
+		if err := removeUntrackedPath(cwd, bad); err == nil {
+			t.Errorf("removeUntrackedPath(%q) succeeded, want refusal", bad)
+		}
+	}
+}

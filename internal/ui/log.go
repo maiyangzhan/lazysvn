@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -147,12 +148,26 @@ func (p *LogPanel) setState(state logState) {
 }
 
 func formatLogEntry(e svn.LogEntry) string {
-	msg := e.Message
-	if len(msg) > 60 {
-		msg = msg[:57] + "..."
+	msg, _, _ := strings.Cut(e.Message, "\n")
+	msg = strings.TrimSpace(strings.TrimSuffix(msg, "\r"))
+	msg = truncateRunes(msg, 60)
+	dateStr := "---- --:--"
+	if !e.Date.IsZero() {
+		dateStr = e.Date.Local().Format("01-02 15:04")
 	}
 	return fmt.Sprintf("[cyan]r%d[-]  [grey]%s[-]  %s  %s",
-		e.Revision, e.Author, e.Date.Format("01-02 15:04"), msg)
+		e.Revision, tview.Escape(e.Author), dateStr, tview.Escape(msg))
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 func (p *LogPanel) SelectedEntry() *svn.LogEntry {

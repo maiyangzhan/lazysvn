@@ -93,26 +93,49 @@ func fileArgs(args []string, path string, line int) []string {
 	return append(args, path)
 }
 
-// ForCommit opens a temp file in the editor and returns the trimmed
-// contents as the commit message. Returns empty string if user wrote
-// nothing (treated by the caller as cancellation).
-func ForCommit(app *tview.Application) (string, error) {
+// ForCommitFile opens a temp file in the editor and returns its path when the
+// user wrote a non-empty message. The caller is responsible for removing the
+// returned file after passing it to `svn commit -F`. Returns ("", nil) if the
+// user wrote nothing (treated by the caller as cancellation), cleaning up the
+// temp file automatically.
+func ForCommitFile(app *tview.Application) (string, error) {
 	f, err := os.CreateTemp("", "lazysvn-commit-*.txt")
 	if err != nil {
 		return "", err
 	}
 	tmpPath := f.Name()
 	f.Close()
-	defer os.Remove(tmpPath)
 
 	if err := Launch(app, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 
 	content, err := os.ReadFile(tmpPath)
 	if err != nil {
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
-	msg := strings.TrimSpace(string(content))
-	return msg, nil
+	if strings.TrimSpace(string(content)) == "" {
+		_ = os.Remove(tmpPath)
+		return "", nil
+	}
+	return tmpPath, nil
+}
+
+// ForCommit opens a temp file in the editor and returns the trimmed
+// contents as the commit message. Returns empty string if user wrote
+// nothing (treated by the caller as cancellation).
+func ForCommit(app *tview.Application) (string, error) {
+	tmpPath, err := ForCommitFile(app)
+	if err != nil || tmpPath == "" {
+		return "", err
+	}
+	defer os.Remove(tmpPath)
+
+	content, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(content)), nil
 }

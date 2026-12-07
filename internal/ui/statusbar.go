@@ -51,5 +51,14 @@ func (a *App) statusLine(workCopy string) string {
 		parts = append(parts, "Clean working copy")
 	}
 	parts = append(parts, fmt.Sprintf("%d marked", a.files.MarkCount()), workCopy)
+	if a.wcInfo.RelativeURL != "" {
+		loc := tview.Escape(a.wcInfo.RelativeURL)
+		if a.wcInfo.Revision > 0 {
+			loc += fmt.Sprintf("@r%d", a.wcInfo.Revision)
+		}
+		parts = append(parts, "[cyan]"+loc+"[-]")
+	} else if a.wcInfo.Revision > 0 {
+		parts = append(parts, fmt.Sprintf("[cyan]r%d[-]", a.wcInfo.Revision))
+	}
 	return strings.Join(parts, gap)
 }

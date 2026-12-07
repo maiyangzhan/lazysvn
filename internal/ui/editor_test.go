@@ -150,3 +150,113 @@ esac
 		})
 	}
 }
+
+func TestCommitEditorUsesCommitFromFileAndCleansUpTempFile(t *testing.T) {
+	dir := t.TempDir()
+	commitArgsFile := filepath.Join(dir, "commit-args")
+	commitBodyFile := filepath.Join(dir, "commit-body")
+	svnScript := `#!/bin/sh
+case "$2" in
+  status)
+    if [ -f "$LAZYSVN_TEST_COMMIT_ARGS" ]; then
+      printf '<status/>\n'
+    else
+      printf '<status><target><entry path="change.sv"><wc-status item="modified"/></entry></target></status>\n'
+    fi
+    ;;
+  log) printf '<log/>\n' ;;
+  commit)
+    printf '%s\n' "$@" > "$LAZYSVN_TEST_COMMIT_ARGS"
+    cp "$4" "$LAZYSVN_TEST_COMMIT_BODY"
+    ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "svn"), []byte(svnScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	editorScript := "#!/bin/sh\nprintf 'line 1\\n\\nline 2\\n' > \"$1\"\n"
+	editorPath := filepath.Join(dir, "editor")
+	if err := os.WriteFile(editorPath, []byte(editorScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("VIM_SERVERNAME", "")
+	t.Setenv("EDITOR", editorPath)
+	t.Setenv("LAZYSVN_TEST_COMMIT_ARGS", commitArgsFile)
+	t.Setenv("LAZYSVN_TEST_COMMIT_BODY", commitBodyFile)
+
+	app := NewApp(svn.New(dir), 50)
+	app.files.OnSelect = nil
+	screen := tcell.NewSimulationScreen("UTF-8")
+	app.app.SetScreen(screen)
+	type frame struct {
+		hint        string
+		modalActive bool
+	}
+	frames := make(chan frame, 16)
+	app.app.SetAfterDrawFunc(func(tcell.Screen) {
+		select {
+		case frames <- frame{strings.TrimSpace(app.hints.view.GetText(true)), app.modalActive}:
+		default:
+		}
+	})
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = app.Run()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		app.app.Stop()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("TUI did not stop")
+		}
+	})
+	waitFor := func(desc string, match func(frame) bool) {
+		t.Helper()
+		timeout := time.NewTimer(2 * time.Second)
+		defer timeout.Stop()
+		for {
+			select {
+			case f := <-frames:
+				if match(f) {
+					return
+				}
+			case <-done:
+				t.Fatalf("TUI stopped before %s: %v", desc, runErr)
+			case <-timeout.C:
+				t.Fatalf("TUI did not reach %s", desc)
+			}
+		}
+	}
+
+	waitFor("initial frame", func(frame) bool { return true })
+	screen.InjectKey(tcell.KeyRune, 'C', tcell.ModNone)
+	waitFor("commit target confirmation", func(f frame) bool { return f.modalActive })
+	screen.InjectKey(tcell.KeyRune, 'y', tcell.ModNone)
+	waitFor("commit completion", func(f frame) bool {
+		return strings.Contains(f.hint, "Commit completed for 1 target(s)")
+	})
+
+	argsRaw, err := os.ReadFile(commitArgsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(argsRaw)), "\n")
+	if len(args) < 4 || args[1] != "commit" || args[2] != "-F" {
+		t.Fatalf("commit args = %q, want commit -F <tmpfile>", args)
+	}
+	bodyRaw, err := os.ReadFile(commitBodyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bodyRaw) != "line 1\n\nline 2\n" {
+		t.Fatalf("commit body = %q, want multiline message", string(bodyRaw))
+	}
+	if _, err := os.Stat(args[3]); !os.IsNotExist(err) {
+		t.Fatalf("temp commit message file %q was not cleaned up (stat err: %v)", args[3], err)
+	}
+}

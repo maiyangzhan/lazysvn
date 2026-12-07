@@ -125,6 +125,15 @@ func NewPreviewPanel() *PreviewPanel {
 		case 'G':
 			p.selectRow(len(p.sourceLines) - 1)
 			return nil
+		case 'h':
+			p.scrollHorizontal(-4)
+			return nil
+		case 'l':
+			p.scrollHorizontal(4)
+			return nil
+		case '0':
+			p.scrollHorizontalTo(0)
+			return nil
 		}
 		switch event.Key() {
 		case tcell.KeyUp:
@@ -132,6 +141,12 @@ func NewPreviewPanel() *PreviewPanel {
 			return nil
 		case tcell.KeyDown:
 			p.selectRow(p.cursorRow + 1)
+			return nil
+		case tcell.KeyLeft:
+			p.scrollHorizontal(-4)
+			return nil
+		case tcell.KeyRight:
+			p.scrollHorizontal(4)
 			return nil
 		case tcell.KeyHome:
 			p.selectRow(0)
@@ -301,6 +316,16 @@ func (p *PreviewPanel) selectRow(row int) {
 	p.cursorRow = min(max(row, 0), len(p.sourceLines)-1)
 	p.keepCursorVisible()
 	p.updateTitle()
+}
+
+func (p *PreviewPanel) scrollHorizontal(delta int) {
+	top, col := p.view.GetScrollOffset()
+	p.view.ScrollTo(top, max(0, col+delta))
+}
+
+func (p *PreviewPanel) scrollHorizontalTo(col int) {
+	top, _ := p.view.GetScrollOffset()
+	p.view.ScrollTo(top, max(0, col))
 }
 
 func (p *PreviewPanel) scrollCursorBy(delta int) {

@@ -35,8 +35,10 @@ type App struct {
 
 	logLimit      int
 	modalActive   bool
+	wcInfo        svn.WCInfo
 	runCtx        context.Context
 	cancelOp      context.CancelFunc
+	cancelInfo    context.CancelFunc
 	cancelPreview func()
 	cancelStatus  context.CancelFunc
 	cancelLog     context.CancelFunc
@@ -102,7 +104,12 @@ func (a *App) wireCallbacks() {
 		}
 		a.loadPreview(
 			target,
-			func(ctx context.Context) (string, error) { return a.client.Diff(ctx, entry.Path) },
+			func(ctx context.Context) (string, error) {
+				if entry.Status == svn.Untracked {
+					return previewUntrackedFile(a.client.CWD(), entry.Path, untrackedPreviewLimit)
+				}
+				return a.client.Diff(ctx, entry.Path)
+			},
 			func(diff string) {
 				a.diffs.setFile(entry.Path, diff)
 			},
@@ -126,10 +133,18 @@ func (a *App) wireCallbacks() {
 		a.loadPreview(
 			target,
 			func(ctx context.Context) (string, error) {
+				var diff string
+				var err error
 				if path != "" {
-					return a.client.DiffRevisionPath(ctx, entry.Revision, path)
+					diff, err = a.client.DiffRevisionPath(ctx, entry.Revision, path)
+				} else {
+					diff, err = a.client.DiffRevision(ctx, entry.Revision)
 				}
-				return a.client.DiffRevision(ctx, entry.Revision)
+				if err != nil {
+					return "", err
+				}
+				paths, _ := a.client.LogRevisionPaths(ctx, entry.Revision)
+				return formatRevisionPreview(entry, paths, diff), nil
 			},
 			func(diff string) {
 				a.diffs.setRev(entry.Revision, path, diff)
@@ -315,16 +330,24 @@ func (a *App) doCommitEditor() {
 	}
 	paths := entriesToPaths(targets)
 	a.confirmWriteTargets("Commit", paths, func() {
-		msg, err := editor.ForCommit(a.app)
+		msgFile, err := editor.ForCommitFile(a.app)
 		if err != nil {
 			a.reportError("commit", err)
 			return
 		}
-		if msg == "" {
+		if msgFile == "" {
 			a.hints.ShowInfo("Commit cancelled (empty message)")
 			return
 		}
-		a.commitPaths(paths, msg)
+		a.runOp("Committing...", "commit",
+			func(ctx context.Context) error {
+				defer os.Remove(msgFile)
+				return a.client.CommitFromFile(ctx, paths, msgFile)
+			},
+			func() {
+				a.files.ClearMarks()
+				a.hints.ShowInfo(fmt.Sprintf("Commit completed for %d target(s)", len(paths)))
+			})
 	})
 }
 
@@ -373,14 +396,75 @@ func (a *App) doRemove() {
 		return
 	}
 	paths := entriesToPaths(targets)
-	a.confirmWriteTargets("Delete", paths, func() {
+	var untracked, versioned []string
+	forceVersioned := false
+	notes := map[string]string{}
+	for _, entry := range targets {
+		if entry.Status == svn.Untracked && !strings.HasSuffix(entry.Path, "/") {
+			untracked = append(untracked, entry.Path)
+			notes[entry.Path] = "untracked, delete from disk"
+			continue
+		}
+		versioned = append(versioned, entry.Path)
+		if needsForceRemove(entry) {
+			forceVersioned = true
+			notes[entry.Path] = "force"
+		}
+	}
+	a.confirmWriteTargetsWithNotes("Delete", paths, notes, func() {
 		a.runOp("Removing...", "remove",
-			func(ctx context.Context) error { return a.client.Remove(ctx, paths) },
+			func(ctx context.Context) error {
+				if len(versioned) > 0 {
+					var err error
+					if forceVersioned {
+						err = a.client.RemoveForce(ctx, versioned)
+					} else {
+						err = a.client.Remove(ctx, versioned)
+					}
+					if err != nil {
+						return err
+					}
+				}
+				for _, rel := range untracked {
+					if err := removeUntrackedPath(a.client.CWD(), rel); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
 			func() {
 				a.files.ClearMarks()
 				a.hints.ShowInfo(fmt.Sprintf("Removed %d target(s)", len(paths)))
 			})
 	})
+}
+
+func needsForceRemove(entry svn.FileEntry) bool {
+	switch entry.Status {
+	case svn.Modified, svn.Added, svn.Replaced, svn.PropertyModified, svn.Conflicted, svn.TreeConflicted:
+		return true
+	}
+	return strings.HasSuffix(entry.Path, "/")
+}
+
+func removeUntrackedPath(cwd, rel string) error {
+	absCWD, err := filepath.Abs(cwd)
+	if err != nil {
+		return err
+	}
+	target := rel
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(absCWD, target)
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	within, err := filepath.Rel(absCWD, absTarget)
+	if err != nil || within == "." || within == ".." || strings.HasPrefix(within, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to remove path outside working copy: %q", rel)
+	}
+	return os.RemoveAll(absTarget)
 }
 
 // doRemoveAny lets the user fuzzy-pick any path in the working copy
@@ -410,8 +494,12 @@ func (a *App) doRemoveAny() {
 }
 
 func (a *App) confirmWriteTargets(action string, paths []string, onConfirm func()) {
+	a.confirmWriteTargetsWithNotes(action, paths, nil, onConfirm)
+}
+
+func (a *App) confirmWriteTargetsWithNotes(action string, paths []string, notes map[string]string, onConfirm func()) {
 	a.modalActive = true
-	ConfirmTargets(a.app, a.root, action, a.client.CWD(), paths, func(yes bool) {
+	ConfirmTargetsWithNotes(a.app, a.root, action, a.client.CWD(), paths, notes, func(yes bool) {
 		a.modalActive = false
 		if yes {
 			onConfirm()
@@ -765,12 +853,13 @@ func (a *App) Run() error {
 		cancelRun()
 		a.stopPreview()
 		a.hints.Stop()
-		for _, cancel := range []context.CancelFunc{a.cancelOp, a.cancelStatus, a.cancelLog, a.cancelLogPage} {
+		for _, cancel := range []context.CancelFunc{a.cancelOp, a.cancelInfo, a.cancelStatus, a.cancelLog, a.cancelLogPage} {
 			if cancel != nil {
 				cancel()
 			}
 		}
 	}()
+	a.reloadInfo()
 	a.reloadLog(false)
 	return a.app.Run()
 }
@@ -889,8 +978,39 @@ func (a *App) showEmptyPreview() {
 // Refreshes share neither their completion nor their errors. A newer request
 // supersedes older work for the same panel.
 func (a *App) refreshAsync() {
+	a.reloadInfo()
 	a.reloadStatus()
 	a.reloadLog(false)
+}
+
+func (a *App) reloadInfo() {
+	if a.cancelInfo != nil {
+		a.cancelInfo()
+	}
+	parent := a.runCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	a.cancelInfo = cancel
+	go func() {
+		defer cancel()
+		info, err := a.client.Info(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			logfile.Append(fmt.Sprintf("info: %v", err))
+			return
+		}
+		a.app.QueueUpdateDraw(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.cancelInfo = nil
+			a.wcInfo = info
+		})
+	}()
 }
 
 func (a *App) reloadStatus() {

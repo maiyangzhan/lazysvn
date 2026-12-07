@@ -70,3 +70,22 @@ func TestMarkedOrCurrentKeepsFilteredMarksInPanelOrder(t *testing.T) {
 		t.Fatalf("unmarked targets = %+v, want %+v", got, want)
 	}
 }
+
+func TestWithSynthesizedDirsDeduplicatesExistingDirectoryAndEscapesLabels(t *testing.T) {
+	panel := NewFilesPanel()
+	panel.SetEntries([]svn.FileEntry{
+		{Path: "top/src", Status: svn.PropertyModified},
+		{Path: "top/src/a[red].sv", Status: svn.Modified},
+	})
+	paths := panel.AllPaths()
+	if slices.Contains(paths, "top/src/") {
+		t.Fatalf("duplicate synthesized directory 'top/src/' in %v", paths)
+	}
+	if !slices.Contains(paths, "top/src") || !slices.Contains(paths, "top/") {
+		t.Fatalf("expected existing dir 'top/src' and synthesized ancestor 'top/', got %v", paths)
+	}
+	label := panel.formatLabel(svn.FileEntry{Path: "top/src/a[red].sv", Status: svn.Modified})
+	if label != "  [yellow]M[-]  top/src/a[red[].sv" {
+		t.Fatalf("escaped label = %q", label)
+	}
+}

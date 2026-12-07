@@ -172,6 +172,10 @@ func (p *FilesPanel) SetEntries(entries []svn.FileEntry) {
 // their children. Lets the user mark a directory and run commit /
 // revert / etc. on the whole subtree.
 func withSynthesizedDirs(files []svn.FileEntry) []svn.FileEntry {
+	existing := make(map[string]bool, len(files))
+	for _, f := range files {
+		existing[strings.TrimSuffix(f.Path, "/")] = true
+	}
 	worst := map[string]svn.Status{}
 	for _, f := range files {
 		// don't re-synthesize from already-dir entries (defensive)
@@ -190,6 +194,9 @@ func withSynthesizedDirs(files []svn.FileEntry) []svn.FileEntry {
 	out := make([]svn.FileEntry, 0, len(files)+len(worst))
 	out = append(out, files...)
 	for d, s := range worst {
+		if existing[d] {
+			continue
+		}
 		out = append(out, svn.FileEntry{Path: d + "/", Status: s})
 	}
 	return out
@@ -250,13 +257,14 @@ func (p *FilesPanel) formatLabel(e svn.FileEntry) string {
 	if p.marks[e.Path] {
 		mark = "◆"
 	}
+	escaped := tview.Escape(e.Path)
 	if strings.HasSuffix(e.Path, "/") {
 		// Synthesized directory row — color the path blue so the user
 		// can tell it from a regular file at a glance. Status letter is
 		// the worst of the directory's children.
-		return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  [blue]" + e.Path + "[-]"
+		return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  [blue]" + escaped + "[-]"
 	}
-	return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  " + e.Path
+	return mark + " [" + statusColor(e.Status) + "]" + statusLetter(e.Status) + "[-]  " + escaped
 }
 
 func (p *FilesPanel) renderItem(idx int) {

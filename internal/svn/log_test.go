@@ -73,3 +73,37 @@ func TestParseLogBadDate(t *testing.T) {
 		t.Error("expected error on bad date")
 	}
 }
+
+func TestParseLogMissingDateAndVerbosePaths(t *testing.T) {
+	xml := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<log>
+<logentry revision="0">
+<msg></msg>
+</logentry>
+</log>`)
+	entries, err := parseLog(xml)
+	if err != nil {
+		t.Fatalf("parseLog missing date: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Revision != 0 || !entries[0].Date.IsZero() {
+		t.Fatalf("unexpected entry: %+v", entries)
+	}
+
+	verbose := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<log>
+<logentry revision="42">
+<paths>
+<path action="M">/trunk/src/hna.sv</path>
+<path action="A" copyfrom-path="/trunk/src/old.sv" copyfrom-rev="40">/trunk/src/new.sv</path>
+</paths>
+</logentry>
+</log>`)
+	paths, err := parseLogPaths(verbose)
+	if err != nil {
+		t.Fatalf("parseLogPaths: %v", err)
+	}
+	if len(paths) != 2 || paths[0].Action != "M" || paths[0].Path != "/trunk/src/hna.sv" ||
+		paths[1].CopyFromPath != "/trunk/src/old.sv" || paths[1].CopyFromRev != 40 {
+		t.Fatalf("unexpected paths: %+v", paths)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -15,12 +16,27 @@ type LogEntry struct {
 	Message  string
 }
 
+type ChangedPath struct {
+	Action       string
+	Path         string
+	CopyFromPath string
+	CopyFromRev  int64
+}
+
 type xmlLog struct {
 	Entries []struct {
 		Revision string `xml:"revision,attr"`
 		Author   string `xml:"author"`
 		Date     string `xml:"date"`
 		Msg      string `xml:"msg"`
+		Paths    struct {
+			Items []struct {
+				Action       string `xml:"action,attr"`
+				CopyFromPath string `xml:"copyfrom-path,attr"`
+				CopyFromRev  string `xml:"copyfrom-rev,attr"`
+				Path         string `xml:",chardata"`
+			} `xml:"path"`
+		} `xml:"paths"`
 	} `xml:"logentry"`
 }
 
@@ -35,9 +51,12 @@ func parseLog(data []byte) ([]LogEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse revision %q: %w", e.Revision, err)
 		}
-		date, err := time.Parse(time.RFC3339Nano, e.Date)
-		if err != nil {
-			return nil, fmt.Errorf("parse date %q: %w", e.Date, err)
+		var date time.Time
+		if raw := strings.TrimSpace(e.Date); raw != "" {
+			date, err = time.Parse(time.RFC3339Nano, raw)
+			if err != nil {
+				return nil, fmt.Errorf("parse date %q: %w", e.Date, err)
+			}
 		}
 		out = append(out, LogEntry{
 			Revision: rev,
@@ -47,6 +66,43 @@ func parseLog(data []byte) ([]LogEntry, error) {
 		})
 	}
 	return out, nil
+}
+
+func parseLogPaths(data []byte) ([]ChangedPath, error) {
+	var root xmlLog
+	if err := xml.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("parse verbose log xml: %w", err)
+	}
+	if len(root.Entries) == 0 {
+		return nil, nil
+	}
+	items := root.Entries[0].Paths.Items
+	out := make([]ChangedPath, 0, len(items))
+	for _, item := range items {
+		cp := ChangedPath{
+			Action:       strings.TrimSpace(item.Action),
+			Path:         strings.TrimSpace(item.Path),
+			CopyFromPath: strings.TrimSpace(item.CopyFromPath),
+		}
+		if item.CopyFromRev != "" {
+			if rev, err := strconv.ParseInt(item.CopyFromRev, 10, 64); err == nil {
+				cp.CopyFromRev = rev
+			}
+		}
+		if cp.Path != "" {
+			out = append(out, cp)
+		}
+	}
+	return out, nil
+}
+
+// LogRevisionPaths returns the list of paths changed in a single revision.
+func (c *Client) LogRevisionPaths(ctx context.Context, rev int64) ([]ChangedPath, error) {
+	out, err := c.run(ctx, "log", "--xml", "--verbose", "-r", strconv.FormatInt(rev, 10))
+	if err != nil {
+		return nil, err
+	}
+	return parseLogPaths(out)
 }
 
 func (c *Client) Log(ctx context.Context, limit int) ([]LogEntry, error) {

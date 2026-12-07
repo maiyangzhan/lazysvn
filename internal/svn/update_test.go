@@ -81,3 +81,39 @@ func TestParseUpdateEmpty(t *testing.T) {
 		t.Errorf("want zero summary, got %+v", s)
 	}
 }
+
+func TestParseUpdateMultiColumnAndTreeConflicts(t *testing.T) {
+	out := []byte(`Updating '.':
+UU   src/content_and_prop.sv
+ U   src/prop_only_dir
+G    src/merged.sv
+R    src/replaced.sv
+CU   src/content_conflict_prop_update.sv
+UC   src/content_update_prop_conflict.sv
+   C src/tree_conflict.sv
+  B  src/broken_lock.sv
+Fetching external item into 'ext':
+External at revision 12.
+Updated to revision 99.
+Summary of conflicts:
+  Text conflicts: 1
+  Property conflicts: 1
+  Tree conflicts: 1
+`)
+	s, err := parseUpdate(out)
+	if err != nil {
+		t.Fatalf("parseUpdate: %v", err)
+	}
+	if s.Revision != 99 {
+		t.Errorf("Revision = %d, want 99", s.Revision)
+	}
+	if s.Updated != 4 {
+		t.Errorf("Updated = %d, want 4 (UU, prop-only U, G, R)", s.Updated)
+	}
+	if s.Conflicted != 3 {
+		t.Errorf("Conflicted = %d, want 3 (CU, UC, tree C)", s.Conflicted)
+	}
+	if s.Added != 0 || s.Deleted != 0 {
+		t.Errorf("Added=%d Deleted=%d, want 0, 0", s.Added, s.Deleted)
+	}
+}

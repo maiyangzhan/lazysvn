@@ -30,6 +30,11 @@ func (c *Client) Remove(ctx context.Context, paths []string) error {
 	return err
 }
 
+func (c *Client) RemoveForce(ctx context.Context, paths []string) error {
+	_, err := c.runTargets(ctx, []string{"rm", "--force"}, paths...)
+	return err
+}
+
 func (c *Client) Resolved(ctx context.Context, paths []string) error {
 	return c.Resolve(ctx, paths, "working")
 }

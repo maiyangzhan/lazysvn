@@ -113,8 +113,64 @@ fi
 	check(client.Add(ctx, targets), "add\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Revert(ctx, targets), "revert\n--depth=infinity\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Remove(ctx, targets), "rm\n--\n--file@HEAD@\nfile ending@@\n")
+	check(client.RemoveForce(ctx, targets), "rm\n--force\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Resolved(ctx, targets), "resolve\n--depth=infinity\n--accept\nworking\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Commit(ctx, targets, "message@"), "commit\n-m\nmessage@\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.CommitFromFile(ctx, targets, "message@"), "commit\n-F\nmessage@\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Commit(ctx, nil, "default target"), "commit\n-m\ndefault target\n--\n")
+}
+
+func TestSVNEnvForcesEnglishMessagesPreservingCType(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"LANG=zh_CN.UTF-8",
+		"LC_ALL=zh_CN.UTF-8",
+		"LANGUAGE=zh_CN:en_US",
+		"LC_MESSAGES=zh_CN.UTF-8",
+	}
+	got := svnEnv(base)
+	env := map[string]string{}
+	for _, kv := range got {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			env[k] = v
+		}
+	}
+	if _, has := env["LC_ALL"]; has {
+		t.Errorf("LC_ALL should be stripped, got %q", env["LC_ALL"])
+	}
+	if _, has := env["LANGUAGE"]; has {
+		t.Errorf("LANGUAGE should be stripped, got %q", env["LANGUAGE"])
+	}
+	if env["LC_MESSAGES"] != "C" {
+		t.Errorf("LC_MESSAGES = %q, want C", env["LC_MESSAGES"])
+	}
+	if env["LC_CTYPE"] != "zh_CN.UTF-8" {
+		t.Errorf("LC_CTYPE = %q, want zh_CN.UTF-8 preserved from LC_ALL", env["LC_CTYPE"])
+	}
+}
+
+func TestDiffTruncatesLargeOutput(t *testing.T) {
+	oldMax := MaxDiffBytes
+	MaxDiffBytes = 64
+	t.Cleanup(func() { MaxDiffBytes = oldMax })
+
+	const script = `
+i=0
+while [ "$i" -lt 200 ]; do
+  printf '+line %04d padding text here\n' "$i"
+  i=$((i + 1))
+done
+`
+	client := fakeSVNClient(t, script)
+	diff, err := client.Diff(t.Context(), "huge.sv")
+	if err != nil {
+		t.Fatalf("Diff() error = %v", err)
+	}
+	if !strings.Contains(diff, "[diff truncated at 64 bytes") {
+		t.Fatalf("expected truncation notice in %q", diff)
+	}
+	if !strings.HasPrefix(diff, "+line 0000") {
+		t.Fatalf("expected leading diff line, got %q", diff)
+	}
 }

@@ -23,21 +23,28 @@ const (
 )
 
 type FileEntry struct {
-	Path   string
-	Status Status
+	Path       string
+	Status     Status
+	Changelist string
+}
+
+type xmlStatusEntry struct {
+	Path     string `xml:"path,attr"`
+	WCStatus struct {
+		Item           string `xml:"item,attr"`
+		Props          string `xml:"props,attr"`
+		TreeConflicted bool   `xml:"tree-conflicted,attr"`
+	} `xml:"wc-status"`
 }
 
 type xmlStatus struct {
-	Target struct {
-		Entries []struct {
-			Path     string `xml:"path,attr"`
-			WCStatus struct {
-				Item           string `xml:"item,attr"`
-				Props          string `xml:"props,attr"`
-				TreeConflicted bool   `xml:"tree-conflicted,attr"`
-			} `xml:"wc-status"`
-		} `xml:"entry"`
+	Targets []struct {
+		Entries []xmlStatusEntry `xml:"entry"`
 	} `xml:"target"`
+	Changelists []struct {
+		Name    string           `xml:"name,attr"`
+		Entries []xmlStatusEntry `xml:"entry"`
+	} `xml:"changelist"`
 }
 
 func parseStatus(data []byte) ([]FileEntry, error) {
@@ -45,10 +52,22 @@ func parseStatus(data []byte) ([]FileEntry, error) {
 	if err := xml.Unmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("parse status xml: %w", err)
 	}
-	out := make([]FileEntry, 0, len(root.Target.Entries))
-	for _, e := range root.Target.Entries {
-		status := e.WCStatus
-		out = append(out, FileEntry{Path: e.Path, Status: mapStatus(status.Item, status.Props, status.TreeConflicted)})
+	var out []FileEntry
+	for _, target := range root.Targets {
+		for _, e := range target.Entries {
+			s := e.WCStatus
+			out = append(out, FileEntry{Path: e.Path, Status: mapStatus(s.Item, s.Props, s.TreeConflicted)})
+		}
+	}
+	for _, cl := range root.Changelists {
+		for _, e := range cl.Entries {
+			s := e.WCStatus
+			out = append(out, FileEntry{
+				Path:       e.Path,
+				Status:     mapStatus(s.Item, s.Props, s.TreeConflicted),
+				Changelist: cl.Name,
+			})
+		}
 	}
 	return out, nil
 }

@@ -25,6 +25,13 @@ func (c *Client) Add(ctx context.Context, paths []string) error {
 	return err
 }
 
+// AddForce runs `svn add --force`, which recurses into already-versioned
+// directories to add untracked children while still respecting svn:ignore.
+func (c *Client) AddForce(ctx context.Context, paths []string) error {
+	_, err := c.runTargets(ctx, []string{"add", "--force"}, paths...)
+	return err
+}
+
 func (c *Client) Remove(ctx context.Context, paths []string) error {
 	_, err := c.runTargets(ctx, []string{"rm"}, paths...)
 	return err

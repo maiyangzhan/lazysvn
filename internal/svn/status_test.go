@@ -102,3 +102,37 @@ func TestParseStatusMalformed(t *testing.T) {
 		t.Error("expected error on malformed xml")
 	}
 }
+
+func TestParseStatusChangelistsAndMultipleTargets(t *testing.T) {
+	data := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<status>
+<target path=".">
+<entry path="src/main.sv"><wc-status item="modified" props="none"/></entry>
+</target>
+<target path="ext/ip">
+<entry path="ext/ip/sub.sv"><wc-status item="added" props="none"/></entry>
+</target>
+<changelist name="rtl-fix">
+<entry path="src/hna.sv"><wc-status item="modified" props="none"/></entry>
+<entry path="src/l2.sv"><wc-status item="normal" props="modified"/></entry>
+</changelist>
+</status>`)
+	got, err := parseStatus(data)
+	if err != nil {
+		t.Fatalf("parseStatus: %v", err)
+	}
+	want := []FileEntry{
+		{Path: "src/main.sv", Status: Modified},
+		{Path: "ext/ip/sub.sv", Status: Added},
+		{Path: "src/hna.sv", Status: Modified, Changelist: "rtl-fix"},
+		{Path: "src/l2.sv", Status: PropertyModified, Changelist: "rtl-fix"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d entries (%+v), want %d", len(got), got, len(want))
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("entry %d = %+v, want %+v", i, got[i], w)
+		}
+	}
+}

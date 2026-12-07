@@ -111,6 +111,7 @@ fi
 
 	targets := []string{flagged, trailing}
 	check(client.Add(ctx, targets), "add\n--\n--file@HEAD@\nfile ending@@\n")
+	check(client.AddForce(ctx, targets), "add\n--force\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Revert(ctx, targets), "revert\n--depth=infinity\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.Remove(ctx, targets), "rm\n--\n--file@HEAD@\nfile ending@@\n")
 	check(client.RemoveForce(ctx, targets), "rm\n--force\n--\n--file@HEAD@\nfile ending@@\n")

@@ -9,11 +9,24 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build ./...
+
+  vim-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install svn, vim, and neovim
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y subversion vim-nox neovim
+      - name: Run Vim smoke test
+        run: vim -Nu NONE -es -S vim-plugin/tests/smoke.vim
+      - name: Run Neovim smoke test
+        run: nvim --headless -u NONE -S vim-plugin/tests/smoke.vim

@@ -10,6 +10,8 @@ import (
 	"github.com/rivo/tview"
 )
 
+const defaultHintDuration = 3 * time.Second
+
 type Hint struct {
 	Key   string
 	Label string
@@ -18,9 +20,11 @@ type Hint struct {
 type HintBar struct {
 	view      *tview.TextView
 	app       *tview.Application
+	duration  time.Duration
 	lastHints []Hint
 	mu        sync.Mutex
 	timer     *time.Timer
+	seq       uint64
 }
 
 func NewHintBar(app *tview.Application) *HintBar {
@@ -28,7 +32,7 @@ func NewHintBar(app *tview.Application) *HintBar {
 	tv.SetDynamicColors(true)
 	tv.SetBackgroundColor(tcell.ColorDarkSlateGray)
 	tv.SetTextAlign(tview.AlignLeft)
-	return &HintBar{view: tv, app: app}
+	return &HintBar{view: tv, app: app, duration: defaultHintDuration}
 }
 
 func (h *HintBar) View() tview.Primitive {
@@ -37,44 +41,56 @@ func (h *HintBar) View() tview.Primitive {
 
 func (h *HintBar) Set(hints []Hint) {
 	h.mu.Lock()
+	h.seq++
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
 	h.lastHints = hints
 	h.mu.Unlock()
 	h.renderHints(hints)
 }
 
-func (h *HintBar) ShowError(msg string) {
+func (h *HintBar) Stop() {
 	h.mu.Lock()
+	h.seq++
 	if h.timer != nil {
 		h.timer.Stop()
+		h.timer = nil
 	}
-	saved := h.lastHints
-	h.mu.Unlock()
-
-	h.view.SetText(" [red::b]" + tview.Escape(msg) + "[-::-]")
-
-	h.mu.Lock()
-	h.timer = time.AfterFunc(3*time.Second, func() {
-		h.app.QueueUpdateDraw(func() {
-			h.renderHints(saved)
-		})
-	})
 	h.mu.Unlock()
 }
 
+func (h *HintBar) ShowError(msg string) {
+	h.showTransient(" [red::b]" + tview.Escape(msg) + "[-::-]")
+}
+
 func (h *HintBar) ShowInfo(msg string) {
+	h.showTransient(" [green::b]" + tview.Escape(msg) + "[-::-]")
+}
+
+func (h *HintBar) showTransient(text string) {
+	h.view.SetText(text)
+
 	h.mu.Lock()
+	h.seq++
+	seq := h.seq
 	if h.timer != nil {
 		h.timer.Stop()
 	}
-	saved := h.lastHints
-	h.mu.Unlock()
-
-	h.view.SetText(" [green::b]" + tview.Escape(msg) + "[-::-]")
-
-	h.mu.Lock()
-	h.timer = time.AfterFunc(3*time.Second, func() {
+	h.timer = time.AfterFunc(h.duration, func() {
 		h.app.QueueUpdateDraw(func() {
-			h.renderHints(saved)
+			h.mu.Lock()
+			stale := h.seq != seq
+			hints := h.lastHints
+			if !stale {
+				h.timer = nil
+			}
+			h.mu.Unlock()
+			if stale {
+				return
+			}
+			h.renderHints(hints)
 		})
 	})
 	h.mu.Unlock()

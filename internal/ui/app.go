@@ -35,6 +35,8 @@ type App struct {
 
 	logLimit      int
 	modalActive   bool
+	runCtx        context.Context
+	cancelOp      context.CancelFunc
 	cancelPreview func()
 	cancelStatus  context.CancelFunc
 	cancelLog     context.CancelFunc
@@ -250,24 +252,36 @@ func (a *App) loadPreview(target previewTarget, load func(context.Context) (stri
 }
 
 func (a *App) runOp(spinner, opName string, op func(ctx context.Context) error, onSuccess func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	dismiss := ShowSpinner(a.app, a.root, spinner, cancel)
+	if a.modalActive {
+		return
+	}
+	parent := a.runCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	a.modalActive = true
+	a.cancelOp = cancel
+	restore := ShowSpinner(a.app, a.root, spinner, cancel)
 	go func() {
 		defer cancel()
 		err := op(ctx)
-		dismiss()
-		if errors.Is(err, context.Canceled) {
-			a.app.QueueUpdateDraw(func() {
-				a.hints.ShowInfo(fmt.Sprintf("%s cancelled", opName))
-				a.refreshAsync()
-			})
-			return
-		}
-		if err != nil {
-			a.queueError(opName, err)
+		if parent.Err() != nil {
 			return
 		}
 		a.app.QueueUpdateDraw(func() {
+			a.cancelOp = nil
+			a.modalActive = false
+			restore()
+			if errors.Is(err, context.Canceled) {
+				a.hints.ShowInfo(fmt.Sprintf("%s cancelled", opName))
+				a.refreshAsync()
+				return
+			}
+			if err != nil {
+				a.reportError(opName, err)
+				return
+			}
 			if onSuccess != nil {
 				onSuccess()
 			}
@@ -640,7 +654,7 @@ func (a *App) doPreviewSearch() {
 	SearchPrompt(a.app, a.root, a.preview.SearchTerm(), func(term string, cancelled bool) {
 		a.modalActive = false
 		// Return focus to the preview so n / N / Esc work immediately.
-		a.setFocus(2)
+		a.setFocus(diffPane)
 		if cancelled {
 			return
 		}
@@ -661,14 +675,6 @@ func (a *App) reportError(op string, err error) {
 	msg := fmt.Sprintf("%s: %s", op, err.Error())
 	logfile.Append(msg)
 	a.hints.ShowError(msg)
-}
-
-// queueError is for background workers. Input handlers can call reportError
-// directly because tview redraws after handling input.
-func (a *App) queueError(op string, err error) {
-	a.app.QueueUpdateDraw(func() {
-		a.reportError(op, err)
-	})
 }
 
 func (a *App) updateHints() {
@@ -753,9 +759,13 @@ func (a *App) Run() error {
 		return event, action
 	})
 
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	a.runCtx = runCtx
 	defer func() {
+		cancelRun()
 		a.stopPreview()
-		for _, cancel := range []context.CancelFunc{a.cancelStatus, a.cancelLog, a.cancelLogPage} {
+		a.hints.Stop()
+		for _, cancel := range []context.CancelFunc{a.cancelOp, a.cancelStatus, a.cancelLog, a.cancelLogPage} {
 			if cancel != nil {
 				cancel()
 			}
